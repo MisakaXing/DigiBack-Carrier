@@ -49,10 +49,14 @@ PHASEONE_CLI="$PWD/target/release/phaseone" build/qt/phaseone-viewer
 
 `probe` 用于确认实际设备节点及能力。显示与拍摄服务配置见 [R414 部署说明](deploy/ts1f/README.md)。macOS 可以构建 Qt 和运行离线测试。
 
-## 资料和授权
+## 参考资料
 
 - [本地资源和测试](docs/DEVELOPMENT.md)
 - [软件更新格式](modules/updater/README.md)
 - [Enhanced 协议完成度](docs/C1_ENHANCED_PROTOCOL_MODULE_20261118.md)
 
-仓库尚未指定项目级开源许可证，源码公开可见本身不授予再分发或修改许可。第三方文件保留各自的版权和授权声明，RK808 RTC 驱动的 GPL-2.0-only 文本见 [LICENSES](LICENSES/GPL-2.0-only.txt)。Phase One 和 Capture One 是各自权利人的商标，本项目是独立开发项目。
+## 开源许可证
+
+本项目的原创软件源码和文档采用 [GNU General Public License v3.0](LICENSE)（`GPL-3.0-only`）。分发该许可证涵盖的软件或修改版时，须遵守 GPLv3，并按照许可证提供对应源码。
+
+已有独立许可声明的文件沿用其声明。RK808 RTC 驱动和 DSI 诊断内核模块采用 [GPL-2.0-only](LICENSES/GPL-2.0-only.txt)，针对 Linux 和 U-Boot 的补丁按各自上游文件的许可分发。Phase One 和 Capture One 是各自权利人的商标，本项目是独立开发项目。

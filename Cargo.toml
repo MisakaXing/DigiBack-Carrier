@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Evidence-bounded Phase One FireWire capture experiment"
+license = "GPL-3.0-only"
 
 [dependencies]
 anyhow = "1"
