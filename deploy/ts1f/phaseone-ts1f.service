@@ -1,0 +1,37 @@
+[Unit]
+Description=Phase Field TS1F touch viewer and FireWire receiver
+After=display-manager.service local-fs.target
+Wants=display-manager.service
+RequiresMountsFor=/userdata/phaseone
+ConditionPathExists=/userdata/phaseone/build/phaseone-viewer
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/userdata/phaseone/source
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/var/run/lightdm/root/:0
+Environment=QT_QPA_PLATFORM=xcb
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=QT_XCB_GL_INTEGRATION=xcb_egl
+Environment=XDG_RUNTIME_DIR=/run/user/0
+Environment=PHASEONE_CLI=/userdata/phaseone/bin/phaseone
+Environment=PHASEONE_RENDER_PLATFORM=xcb
+Environment=PHASEONE_PHOTO_DIR=/userdata/phaseone/photos
+Environment=PHASEONE_CALIBRATION_DIR=/userdata/phaseone/calibration
+Environment=PHASEONE_SETTINGS_FILE=/userdata/phaseone/settings.ini
+Environment=PHASEONE_IIQ_TOOL=/userdata/phaseone/source/tools/package_h25_iiq.py
+Environment=PHASEONE_RECOVER_STALE=1
+Environment=PHASEONE_REARM_DELAY_MS=5000
+ExecStartPre=/usr/bin/mkdir -p /run/user/0 /userdata/phaseone/photos /userdata/phaseone/calibration
+ExecStartPre=/usr/bin/chmod 700 /run/user/0
+ExecStartPre=/usr/bin/test -S /tmp/.X11-unix/X0
+ExecStartPre=/usr/bin/python3 /userdata/phaseone/ts1f-display-config.py
+ExecStart=/userdata/phaseone/build/phaseone-viewer --fullscreen --capture-iso 50
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=graphical.target

@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>DigiBack Carrier</title>
+<link rel="stylesheet" href="/portal.css">
+<script defer src="/portal.js"></script>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="icon-camera" viewBox="0 0 24 24"><path d="M3 7.5h4l2-3h6l2 3h4v12H3z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="icon-album" viewBox="0 0 24 24"><rect x="3" y="4" width="16" height="15" rx="2"/><path d="m4 17 5-5 3 3 3-4 4 5m2-8v13H7"/><circle cx="13.5" cy="8.5" r="1.5"/></symbol>
+  <symbol id="icon-back" viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="13" rx="1.5"/><rect x="5.5" y="5" width="13" height="13" rx="1.5"/><rect x="8" y="3" width="13" height="13" rx="1.5"/></symbol>
+  <symbol id="icon-assist" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4m0 8v4h-4M4 16v4h4m4-11v6m-3-3h6"/></symbol>
+  <symbol id="icon-storage" viewBox="0 0 24 24"><path d="m3 12 4-7h10l4 7v7H3zm0 0h18"/><circle cx="17.5" cy="15.5" r=".7"/></symbol>
+  <symbol id="icon-screen" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="1.5"/><path d="M12 18v4m-5 0h10"/></symbol>
+  <symbol id="icon-return" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></symbol>
+  <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></symbol>
+</svg>
+<main>
+  <section id="pair" class="card pair" hidden>
+    <h1>连接机身</h1>
+    <p class="muted">在机身的「设置 → 无线 → 个人热点」查看控制验证码。</p>
+    <form id="pair-form">
+      <label for="pin">6 位控制验证码</label>
+      <input id="pin" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" required>
+      <button type="submit">连接</button>
+    </form>
+    <p id="pair-error" class="notice" role="status"></p>
+  </section>
+  <section id="capture" class="workspace" aria-label="拍摄" hidden>
+    <header class="mobile-header"><strong>DigiBack Carrier</strong><span id="connection" class="connection"></span></header>
+    <div class="capsules left">
+      <button id="desktop-camera" class="capsule" aria-label="ISO 和白平衡"><svg><use href="#icon-back"/></svg><strong id="back-title" class="has-dot"></strong><span id="back-detail"></span></button>
+      <button id="desktop-mode" class="capsule" aria-label="拍摄模式"><span id="work-ring" class="work-ring" aria-hidden="true"></span><strong id="work-title"></strong><span id="work-detail"></span></button>
+      <div class="capsule"><svg><use href="#icon-assist"/></svg><strong>辅助</strong><span id="assist-detail"></span></div>
+    </div>
+    <div class="viewer">
+      <div id="waiting" class="waiting"><svg><use href="#icon-album"/></svg><strong>等待第一张照片</strong><span id="waiting-detail"></span></div>
+      <button id="latest-open" class="latest-open" aria-label="查看最新照片" hidden><img id="latest-image" alt="最新照片"></button>
+      <span id="latest-name" class="image-name"></span>
+      <button id="desktop-album" class="desktop-album"><svg><use href="#icon-album"/></svg>相册</button>
+      <p id="latest-error" class="notice" role="status"></p>
+    </div>
+    <div class="capsules right">
+      <div id="battery-capsule" class="capsule"><svg viewBox="0 0 32 24"><rect x="2" y="6" width="25" height="12" rx="2"/><rect id="battery-fill" x="4.5" y="8.5" width="0" height="7" rx="1" stroke="none" fill="currentColor"/><path d="M30 10v4"/><path id="bolt" d="m16 5-5 8h4l-1 6 6-9h-5z" hidden/></svg><strong id="battery-title"></strong><span>电池</span></div>
+      <div id="storage-capsule" class="capsule"><svg><use href="#icon-storage"/></svg><strong id="storage-title"></strong><span id="storage-detail"></span></div>
+      <div class="capsule"><svg><use href="#icon-screen"/></svg><strong>屏幕</strong><span id="screen-detail"></span></div>
+    </div>
+    <div class="mobile-controls">
+      <div id="mobile-modes" class="modes" aria-label="拍摄模式"></div>
+      <div class="fields">
+        <button id="iso" class="field"><span>ISO</span><strong id="iso-value">—</strong><i></i></button>
+        <button id="wb" class="field"><span>白平衡</span><strong id="wb-value">—</strong><i></i></button>
+      </div>
+      <p id="mobile-work" class="muted" role="status" hidden></p>
+    </div>
+    <p id="control-error" class="notice control-error" role="status"></p>
+  </section>
+  <section id="album" aria-label="相册" hidden>
+    <header class="album-header"><button id="back-capture" aria-label="返回拍摄"><svg><use href="#icon-return"/></svg></button><h1>相册</h1></header>
+    <nav class="storage-picker" aria-label="照片存储">
+      <button id="internal" aria-pressed="true">机内存储</button>
+      <button id="sd" aria-pressed="false">SD 卡</button>
+    </nav>
+    <div id="grid"></div>
+    <p id="album-status" class="muted" role="status"></p>
+    <button id="more" hidden>载入更多</button>
+  </section>
+</main>
+<nav id="tabs" class="mobile-tabs" aria-label="视图" hidden>
+  <button id="capture-tab" aria-current="page"><svg><use href="#icon-camera"/></svg>拍摄</button>
+  <button id="album-tab"><svg><use href="#icon-album"/></svg>图库</button>
+</nav>
+<dialog id="controls-dialog" class="card control-panel">
+  <header class="dialog-header"><h2 id="control-title"></h2><button id="close-controls">完成</button></header>
+  <div id="desktop-modes" class="modes" aria-label="拍摄模式" hidden></div>
+  <div class="wheels">
+    <div id="iso-panel"><h3>ISO</h3><div id="iso-wheel" class="wheel" role="spinbutton" aria-label="ISO" tabindex="0" data-wheel="iso"><div class="wheel-track" aria-hidden="true"></div></div></div>
+    <div id="wb-panel"><h3>白平衡</h3><div id="wb-wheel" class="wheel" role="spinbutton" aria-label="白平衡" tabindex="0" data-wheel="wb"><div class="wheel-track" aria-hidden="true"></div></div></div>
+  </div>
+  <form id="wb-custom" class="custom" hidden>
+    <label>色温（K）<input id="temperature" type="number" min="800" max="14000" step="1" required></label>
+    <label>色调<input id="tint" type="number" min="-100" max="100" step="1" required></label>
+    <button type="submit">应用</button>
+  </form>
+  <p id="panel-error" class="notice" role="status"></p>
+</dialog>
+<dialog id="photo-dialog" aria-labelledby="dialog-name">
+  <header class="photo-header">
+    <button id="close-photo" aria-label="返回"><svg><use href="#icon-return"/></svg></button>
+    <div><h2 id="dialog-name"></h2><p id="resolution" class="muted" role="status"></p></div>
+    <a id="save-photo" aria-label="下载 JPEG" title="下载 JPEG"><svg><use href="#icon-download"/></svg></a>
+    <a id="save-raw" hidden>IIQ</a>
+  </header>
+  <div id="photo-stage" tabindex="0" aria-label="照片预览，可双指缩放或使用加减键">
+    <div id="image-layer"></div>
+    <div class="photo-actions">
+      <button id="retry-photo" hidden>重新载入</button>
+      <div class="zoom" aria-label="缩放">
+        <button id="zoom-out" aria-label="缩小">−</button>
+        <button id="zoom-reset" aria-label="适合窗口">1×</button>
+        <button id="zoom-in" aria-label="放大">+</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+</body>
+</html>

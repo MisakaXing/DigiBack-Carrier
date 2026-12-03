@@ -1,0 +1,430 @@
+{
+  "source": "LeafSDK.dll",
+  "source_sha256": "072ab9b92ef45be881fd02ae3834e6c226c155d553952d224bcdace41bb83c20",
+  "name_array_va": "0x10375f68",
+  "name_array_file_offset": "0x373d68",
+  "record_count": 39,
+  "method": "39 consecutive source pointer records, corroborated by REA defined names and parameter-class name getters; no numeric hardware model ID inferred from table position",
+  "rea_string_evidence": "ev_1ba2cad32792f47d7bd036610a8aa357a84f179d4eaebe25e4c93a7e721c87b7",
+  "rea_name_getter_evidence": "ev_9c20251da75f2fc531fa34b397c57e077d484ea2477000608114d88dd1fa87c6",
+  "models": [
+    {
+      "name": "Leaf DCB II LIVE",
+      "provider": "leaf-sbp2",
+      "family": "leaf-legacy",
+      "sdk_name_table_index": 0,
+      "name_va": "0x10375f54",
+      "iso": null,
+      "name_getter_va": "0x10042360",
+      "sdk_model_type": 1
+    },
+    {
+      "name": "Leaf Volare",
+      "provider": "leaf-sbp2",
+      "family": "leaf-legacy",
+      "sdk_name_table_index": 1,
+      "name_va": "0x10375f48",
+      "iso": null,
+      "name_getter_va": "0x100422c0",
+      "sdk_model_type": 2
+    },
+    {
+      "name": "Leaf Cantare",
+      "provider": "leaf-sbp2",
+      "family": "leaf-legacy",
+      "sdk_name_table_index": 2,
+      "name_va": "0x10375f38",
+      "iso": null,
+      "name_getter_va": null,
+      "sdk_model_type": 3
+    },
+    {
+      "name": "Leaf Cantare XY",
+      "provider": "leaf-sbp2",
+      "family": "leaf-legacy",
+      "sdk_name_table_index": 3,
+      "name_va": "0x10375f28",
+      "iso": null,
+      "name_getter_va": null,
+      "sdk_model_type": null
+    },
+    {
+      "name": "Leaf C-Most",
+      "provider": "leaf-sbp2",
+      "family": "leaf-legacy",
+      "sdk_name_table_index": 4,
+      "name_va": "0x10375f1c",
+      "iso": null,
+      "name_getter_va": "0x10042390",
+      "sdk_model_type": 4
+    },
+    {
+      "name": "Leaf Valeo 6",
+      "provider": "leaf-sbp2",
+      "family": "valeo",
+      "sdk_name_table_index": 5,
+      "name_va": "0x10375f0c",
+      "iso": null,
+      "name_getter_va": "0x100423d0",
+      "sdk_model_type": 5
+    },
+    {
+      "name": "Leaf Valeo 11",
+      "provider": "leaf-sbp2",
+      "family": "valeo",
+      "sdk_name_table_index": 6,
+      "name_va": "0x10375efc",
+      "iso": null,
+      "name_getter_va": "0x10042410",
+      "sdk_model_type": 6
+    },
+    {
+      "name": "Leaf Valeo 22",
+      "provider": "leaf-sbp2",
+      "family": "valeo",
+      "sdk_name_table_index": 7,
+      "name_va": "0x10375eec",
+      "iso": null,
+      "name_getter_va": "0x10042450",
+      "sdk_model_type": 7
+    },
+    {
+      "name": "Leaf Valeo 11p",
+      "provider": "leaf-sbp2",
+      "family": "valeo",
+      "sdk_name_table_index": 8,
+      "name_va": "0x10375edc",
+      "iso": null,
+      "name_getter_va": "0x10042480",
+      "sdk_model_type": 8
+    },
+    {
+      "name": "Leaf Valeo 17",
+      "provider": "leaf-sbp2",
+      "family": "valeo",
+      "sdk_name_table_index": 9,
+      "name_va": "0x10375ecc",
+      "iso": null,
+      "name_getter_va": "0x100424c0",
+      "sdk_model_type": 9
+    },
+    {
+      "name": "Leaf Valeo 4",
+      "provider": "leaf-sbp2",
+      "family": "valeo",
+      "sdk_name_table_index": 10,
+      "name_va": "0x10375ebc",
+      "iso": null,
+      "name_getter_va": "0x100424f0",
+      "sdk_model_type": 10
+    },
+    {
+      "name": "Leaf Aptus 17",
+      "provider": "leaf-sbp2",
+      "family": "aptus",
+      "sdk_name_table_index": 11,
+      "name_va": "0x10375eac",
+      "iso": null,
+      "name_getter_va": "0x10042540",
+      "sdk_model_type": 11
+    },
+    {
+      "name": "Leaf Aptus 22",
+      "provider": "leaf-sbp2",
+      "family": "aptus",
+      "sdk_name_table_index": 12,
+      "name_va": "0x10375e9c",
+      "iso": null,
+      "name_getter_va": "0x10042580",
+      "sdk_model_type": 12
+    },
+    {
+      "name": "Leaf Aptus 75",
+      "provider": "leaf-sbp2",
+      "family": "aptus",
+      "sdk_name_table_index": 13,
+      "name_va": "0x10375e8c",
+      "iso": null,
+      "name_getter_va": "0x100425b0",
+      "sdk_model_type": 13
+    },
+    {
+      "name": "Leaf Aptus 65",
+      "provider": "leaf-sbp2",
+      "family": "aptus",
+      "sdk_name_table_index": 14,
+      "name_va": "0x10375e7c",
+      "iso": null,
+      "name_getter_va": "0x10042600",
+      "sdk_model_type": 14
+    },
+    {
+      "name": "Leaf Aptus 54S",
+      "provider": "leaf-sbp2",
+      "family": "aptus",
+      "sdk_name_table_index": 15,
+      "name_va": "0x10375e6c",
+      "iso": null,
+      "name_getter_va": "0x10042630",
+      "sdk_model_type": 15
+    },
+    {
+      "name": "Leaf Aptus 65S",
+      "provider": "leaf-sbp2",
+      "family": "aptus",
+      "sdk_name_table_index": 16,
+      "name_va": "0x10375e5c",
+      "iso": null,
+      "name_getter_va": "0x10042660",
+      "sdk_model_type": 16
+    },
+    {
+      "name": "Leaf Aptus 75S",
+      "provider": "leaf-sbp2",
+      "family": "aptus",
+      "sdk_name_table_index": 17,
+      "name_va": "0x10375e4c",
+      "iso": null,
+      "name_getter_va": "0x10042690",
+      "sdk_model_type": 17
+    },
+    {
+      "name": "Leaf AFi 5",
+      "provider": "leaf-sbp2",
+      "family": "afi",
+      "sdk_name_table_index": 18,
+      "name_va": "0x10375e40",
+      "iso": null,
+      "name_getter_va": "0x100426c0",
+      "sdk_model_type": 18
+    },
+    {
+      "name": "Leaf AFi 6",
+      "provider": "leaf-sbp2",
+      "family": "afi",
+      "sdk_name_table_index": 19,
+      "name_va": "0x10375e34",
+      "iso": null,
+      "name_getter_va": "0x10042700",
+      "sdk_model_type": 19
+    },
+    {
+      "name": "Leaf AFi 7",
+      "provider": "leaf-sbp2",
+      "family": "afi",
+      "sdk_name_table_index": 20,
+      "name_va": "0x10375e28",
+      "iso": null,
+      "name_getter_va": "0x10042730",
+      "sdk_model_type": 20
+    },
+    {
+      "name": "Leaf AFi-II 7",
+      "provider": "leaf-sbp2",
+      "family": "afi-ii",
+      "sdk_name_table_index": 21,
+      "name_va": "0x10375e18",
+      "iso": null,
+      "name_getter_va": "0x10042770",
+      "sdk_model_type": 21
+    },
+    {
+      "name": "Leaf AFi-II 6i",
+      "provider": "leaf-sbp2",
+      "family": "afi-ii",
+      "sdk_name_table_index": 22,
+      "name_va": "0x10375e08",
+      "iso": null,
+      "name_getter_va": "0x100427d0",
+      "sdk_model_type": 23
+    },
+    {
+      "name": "Leaf Aptus-II 6",
+      "provider": "leaf-sbp2",
+      "family": "aptus-ii",
+      "sdk_name_table_index": 23,
+      "name_va": "0x10375df8",
+      "iso": null,
+      "name_getter_va": "0x10042820",
+      "sdk_model_type": 24
+    },
+    {
+      "name": "Leaf Aptus-II 7",
+      "provider": "leaf-sbp2",
+      "family": "aptus-ii",
+      "sdk_name_table_index": 24,
+      "name_va": "0x10375de8",
+      "iso": null,
+      "name_getter_va": "0x100427a0",
+      "sdk_model_type": 22
+    },
+    {
+      "name": "Leaf Aptus-II 10",
+      "provider": "leaf-sbp2",
+      "family": "aptus-ii",
+      "sdk_name_table_index": 25,
+      "name_va": "0x10375dd4",
+      "iso": null,
+      "name_getter_va": "0x100428e0",
+      "sdk_model_type": 27
+    },
+    {
+      "name": "Leaf Aptus-II 10R",
+      "provider": "leaf-sbp2",
+      "family": "aptus-ii",
+      "sdk_name_table_index": 26,
+      "name_va": "0x10375dc0",
+      "iso": null,
+      "name_getter_va": "0x10042910",
+      "sdk_model_type": 33
+    },
+    {
+      "name": "Leaf Aptus-II 8",
+      "provider": "leaf-sbp2",
+      "family": "aptus-ii",
+      "sdk_name_table_index": 27,
+      "name_va": "0x10375db0",
+      "iso": null,
+      "name_getter_va": "0x10042a50",
+      "sdk_model_type": 34
+    },
+    {
+      "name": "Leaf Aptus-II 12",
+      "provider": "leaf-sbp2",
+      "family": "aptus-ii",
+      "sdk_name_table_index": 28,
+      "name_va": "0x10375d9c",
+      "iso": null,
+      "name_getter_va": "0x10042d00",
+      "sdk_model_type": 36
+    },
+    {
+      "name": "Leaf Aptus-II 12R",
+      "provider": "leaf-sbp2",
+      "family": "aptus-ii",
+      "sdk_name_table_index": 29,
+      "name_va": "0x10375d88",
+      "iso": null,
+      "name_getter_va": "0x10042d40",
+      "sdk_model_type": 37
+    },
+    {
+      "name": "Leaf AFi-II 10",
+      "provider": "leaf-sbp2",
+      "family": "afi-ii",
+      "sdk_name_table_index": 30,
+      "name_va": "0x10375d78",
+      "iso": null,
+      "name_getter_va": "0x10042850",
+      "sdk_model_type": 25
+    },
+    {
+      "name": "Leaf AFi-II 12",
+      "provider": "leaf-sbp2",
+      "family": "afi-ii",
+      "sdk_name_table_index": 31,
+      "name_va": "0x10375d68",
+      "iso": null,
+      "name_getter_va": "0x10042d80",
+      "sdk_model_type": 38
+    },
+    {
+      "name": "Leaf AFi-II 6",
+      "provider": "leaf-sbp2",
+      "family": "afi-ii",
+      "sdk_name_table_index": 32,
+      "name_va": "0x10375d58",
+      "iso": null,
+      "name_getter_va": "0x100428a0",
+      "sdk_model_type": 26
+    },
+    {
+      "name": "Leaf Aptus-II 5",
+      "provider": "leaf-sbp2",
+      "family": "aptus-ii",
+      "sdk_name_table_index": 33,
+      "name_va": "0x10375d48",
+      "iso": null,
+      "name_getter_va": "0x10042940",
+      "sdk_model_type": 28
+    },
+    {
+      "name": "Mamiya DM 56",
+      "provider": "leaf-sbp2",
+      "family": "mamiya-dm",
+      "sdk_name_table_index": 34,
+      "name_va": "0x10375d38",
+      "iso": null,
+      "name_getter_va": "0x10042980",
+      "sdk_model_type": 29
+    },
+    {
+      "name": "Mamiya DM 33",
+      "provider": "leaf-sbp2",
+      "family": "mamiya-dm",
+      "sdk_name_table_index": 35,
+      "name_va": "0x10375d28",
+      "iso": null,
+      "name_getter_va": "0x100429b0",
+      "sdk_model_type": 30
+    },
+    {
+      "name": "Mamiya DM 28",
+      "provider": "leaf-sbp2",
+      "family": "mamiya-dm",
+      "sdk_name_table_index": 36,
+      "name_va": "0x10375d18",
+      "iso": null,
+      "name_getter_va": "0x100429e0",
+      "sdk_model_type": 31
+    },
+    {
+      "name": "Mamiya DM 22",
+      "provider": "leaf-sbp2",
+      "family": "mamiya-dm",
+      "sdk_name_table_index": 37,
+      "name_va": "0x10375d08",
+      "iso": null,
+      "name_getter_va": "0x10042a20",
+      "sdk_model_type": 32
+    },
+    {
+      "name": "Mamiya DM 40",
+      "provider": "leaf-sbp2",
+      "family": "mamiya-dm",
+      "sdk_name_table_index": 38,
+      "name_va": "0x10375cf8",
+      "iso": null,
+      "name_getter_va": "0x10042a80",
+      "sdk_model_type": 35
+    }
+  ],
+  "limitations": [
+    "SDK name catalogue includes old Leaf model classes; existence alone does not establish C1 live tether support for each entry.",
+    "sdk_name_table_index is a source array location only; sdk_model_type is recovered separately from native parser getters.",
+    "Leaf Cantare XY has a name-table entry but no independently recovered public SDK ID and remains name-only.",
+    "Per-device ISO and capture operations require a separately recovered capability query.",
+    "Original YYYY type rule is preserved for AFi-II 6i, without asserting that physical cameras with that prefix were released."
+  ],
+  "captureone_provider_filter": {
+    "source_binary": "P1CaptureCoreNet32.dll",
+    "function": "FUN_10198090",
+    "evidence_id": "ev_a8cfd666df11fd19b72c6c46e6cd93bb7858cb838e60ce07390ec6adec7b36cd",
+    "input": "SDK event 7 first payload word, copied to provider+0x64",
+    "rules": {
+      "0": "false",
+      "1..4": "provider flags bit1",
+      "5..10": "provider flags bit2",
+      "11..20": "provider flags bit3",
+      "21..28,33,34,36,37,38": "provider flags bit4",
+      "29..32,35": "provider flags bit5",
+      "other": "provider flags bit0"
+    },
+    "model_name_binding": "Bound via CSerialParser virtual +0x54 getters/factory field+0x0c and exact class-specific names; source array indices remain separate."
+  },
+  "sdk_model_type_evidence": [
+    "ev_f795022d9164cbc111b496ef8a3b45e8d6d1fd2b3150a92c529a00eba8cae365",
+    "ev_16dfd0e998d1ca246a8475d07a44b5fb0c05dc3a36f9653604ba7b2495b994ec",
+    "ev_f9be0624a75e7ca4e738c175026fc05784fae91ef105f5e11918479f54fb437a"
+  ]
+}

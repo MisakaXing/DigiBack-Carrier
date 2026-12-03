@@ -1,0 +1,115 @@
+/dts-v1/;
+/plugin/;
+/* TS1F R420 + ATK-MD0550-10801920 V1.4. Native portrait, four DSI1 lanes.
+ * Manufacturer init sequence: PDF page 15, 351 bytes, 19 commands, length validated.
+ * GPIO3_D3 reset is a 1.8V line; panel specification explicitly permits 1.8V reset.
+ * No changes to charging, battery or FireWire control lines.
+ */
+/ {
+    compatible = "rockchip,rk3566";
+    fragment@0 { target = <&wireless_bluetooth>; __overlay__ { status = "disabled"; }; };
+    fragment@1 { target = <&rk809_codec>; __overlay__ { status = "disabled"; }; };
+    fragment@2 { target = <&rk809_sound>; __overlay__ { status = "disabled"; }; };
+    fragment@3 { target = <&mipi_dsi_en>; __overlay__ { status = "disabled"; }; };
+    fragment@4 { target = <&pwm5>; __overlay__ { status = "okay"; }; };
+    fragment@5 { target = <&video_phy1>; __overlay__ { status = "okay"; }; };
+    fragment@6 { target = <&dsi1_in_vp0>; __overlay__ { status = "okay"; }; };
+    fragment@7 { target = <&dsi1_in_vp1>; __overlay__ { status = "disabled"; }; };
+    fragment@8 { target = <&vp0_out_dsi1>; __overlay__ { status = "okay"; }; };
+    fragment@9 { target = <&route_dsi1>; __overlay__ { status = "okay"; connect = <&vp0_out_dsi1>; }; };
+    fragment@10 { target-path = "/"; __overlay__ {
+        ts1f_lcd5v: ts1f-lcd-5v {
+            compatible = "regulator-fixed";
+            regulator-name = "ts1f-lcd-5v";
+            regulator-min-microvolt = <5000000>;
+            regulator-max-microvolt = <5000000>;
+            gpio = <&gpio3 4 0>;
+            enable-active-high;
+            startup-delay-us = <20000>;
+        };
+        ts1f_backlight: ts1f-backlight {
+            compatible = "pwm-backlight";
+            pwms = <&pwm5 0 50000 0>;
+            brightness-levels = <0 4 8 16 32 64 96 128 160 192 224 255>;
+            default-brightness-level = <5>;
+            power-supply = <&ts1f_lcd5v>;
+            post-pwm-on-delay-ms = <20>;
+            pwm-off-delay-ms = <20>;
+        };
+    }; };
+    fragment@11 { target = <&dsi1>; __overlay__ {
+        status = "okay";
+        rockchip,lane-rate = <800>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+        ts1f_panel: panel@0 {
+            compatible = "simple-panel-dsi";
+            reg = <0>;
+            power-supply = <&ts1f_lcd5v>;
+            backlight = <&ts1f_backlight>;
+            reset-gpios = <&gpio3 27 1>;
+            prepare-delay-ms = <30>;
+            reset-delay-ms = <20>;
+            init-delay-ms = <120>;
+            enable-delay-ms = <30>;
+            disable-delay-ms = <20>;
+            unprepare-delay-ms = <50>;
+            width-mm = <68>;
+            height-mm = <121>;
+            bpc = <8>;
+            bus-format = <0x100a>;
+            dsi,flags = <0x803>;
+            dsi,format = <0>;
+            dsi,lanes = <4>;
+            panel-init-sequence = [
+                39 00 04 b9 ff 83 99
+                15 00 02 d2 77
+                15 00 02 cc 04
+                39 00 10 b1 02 04 74 94 01 32 33 11 11 ab 4d 56 73 02 02
+                39 00 10 b2 00 80 80 ae 05 07 5a 11 00 00 10 1e 70 03 d4
+                39 00 2d b4 00 ff 02 c0 02 c0 00 00 08 00 04 06 00 32 04 0a 08 21 03 01 00 0f b8 8b 02 c0 02 c0 00 00 08 00 04 06 00 32 04 0a 08 01 00 0f b8 01
+                39 05 22 d3 00 00 00 00 00 00 06 00 00 10 04 00 04 00 00 00 00 00 00 00 00 00 00 01 00 05 05 07 00 00 00 05 40
+                39 05 21 d5 18 18 19 19 18 18 21 20 01 00 07 06 05 04 03 02 18 18 18 18 18 18 2f 2f 30 30 31 31 18 18 18 18
+                39 05 21 d6 18 18 19 19 40 40 20 21 02 03 04 05 06 07 00 01 40 40 40 40 40 40 2f 2f 30 30 31 31 40 40 40 40
+                39 00 11 d8 a2 aa 02 a0 a2 a8 02 a0 b0 00 00 00 b0 00 00 00
+                15 00 02 bd 01
+                39 00 11 d8 b0 00 00 00 b0 00 00 00 e2 aa 03 f0 e2 aa 03 f0
+                15 00 02 bd 02
+                39 00 09 d8 e2 aa 03 f0 e2 aa 03 f0
+                15 00 02 bd 00
+                39 00 03 b6 8d 8d
+                39 05 37 e0 00 0e 19 13 2e 39 48 44 4d 57 5f 66 6c 76 7f 85 8a 95 9a a4 9b ab b0 5c 58 64 77 00 0e 19 13 2e 39 48 44 4d 57 5f 66 6c 76 7f 85 8a 95 9a a4 9b ab b0 5c 58 64 77
+                05 c8 01 11
+                05 ff 01 29
+            ];
+            panel-exit-sequence = [05 14 01 28 05 78 01 10];
+            display-timings {
+                native-mode = <&ts1f_timing>;
+                ts1f_timing: timing0 {
+                    clock-frequency = <121000000>;
+                    hactive = <1080>;
+                    hfront-porch = <22>;
+                    hsync-len = <22>;
+                    hback-porch = <20>;
+                    vactive = <1920>;
+                    vfront-porch = <9>;
+                    vsync-len = <7>;
+                    vback-porch = <7>;
+                    hsync-active = <0>;
+                    vsync-active = <0>;
+                    de-active = <0>;
+                    pixelclk-active = <0>;
+                };
+            };
+            port { ts1f_panel_in: endpoint { remote-endpoint = <&ts1f_dsi_out>; }; };
+        };
+        ports {
+            #address-cells = <1>;
+            #size-cells = <0>;
+            port@1 {
+                reg = <1>;
+                ts1f_dsi_out: endpoint { remote-endpoint = <&ts1f_panel_in>; };
+            };
+        };
+    }; };
+};

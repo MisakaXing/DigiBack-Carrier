@@ -1,0 +1,24 @@
+/dts-v1/;
+/plugin/;
+
+/* Minimal repair for the observed lckfb,tspi-v10 6.1.141 base tree.
+ * C6/D4 remain physically subject to the R414 IO-domain hardware issue.
+ * Full display/charger configuration is a separate board integration step.
+ */
+/ {
+    fragment@0 {
+        target-path = "/regulators/usb20-3v3";
+        __overlay__ { status = "disabled"; };
+    };
+    fragment@1 {
+        target-path = "/pinctrl/gpio@fe760000";
+        __overlay__ {
+            r414-status-inputs {
+                gpio-hog;
+                gpios = <22 0>, <28 0>;
+                input;
+                line-name = "r414-status-input-only";
+            };
+        };
+    };
+};

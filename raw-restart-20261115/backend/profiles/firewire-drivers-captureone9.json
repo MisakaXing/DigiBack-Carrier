@@ -1,0 +1,358 @@
+{
+  "scope": "Capture One 9.0.1 shipped Windows FireWire driver manifests; hardware ID registration is not capture validation",
+  "phase_one_inf": {
+    "path": "p1c1394.inf",
+    "sha256": "957bd097dbdf13a501b5307f0e4f14b8b06f544f716850453563f1e2abd83ea8",
+    "devices": [
+      {
+        "model_id": 1,
+        "pnp_id": "1394\\E058&1",
+        "driver_name": "Phase One Factory Reset",
+        "factory_reset": true
+      },
+      {
+        "model_id": 66,
+        "pnp_id": "1394\\E058&42",
+        "driver_name": "Phase One LightPhase",
+        "factory_reset": false
+      },
+      {
+        "model_id": 68,
+        "pnp_id": "1394\\E058&44",
+        "driver_name": "Phase One H 20",
+        "factory_reset": false
+      },
+      {
+        "model_id": 70,
+        "pnp_id": "1394\\E058&46",
+        "driver_name": "Phase One H 10-11M",
+        "factory_reset": false
+      },
+      {
+        "model_id": 71,
+        "pnp_id": "1394\\E058&47",
+        "driver_name": "Phase One H 101",
+        "factory_reset": false
+      },
+      {
+        "model_id": 72,
+        "pnp_id": "1394\\E058&48",
+        "driver_name": "Phase One H 5",
+        "factory_reset": false
+      },
+      {
+        "model_id": 74,
+        "pnp_id": "1394\\E058&4A",
+        "driver_name": "Phase One H 10-6M",
+        "factory_reset": false
+      },
+      {
+        "model_id": 76,
+        "pnp_id": "1394\\E058&4C",
+        "driver_name": "Phase One PowerPhase FX",
+        "factory_reset": false
+      },
+      {
+        "model_id": 80,
+        "pnp_id": "1394\\E058&50",
+        "driver_name": "Phase One H 25",
+        "factory_reset": false
+      },
+      {
+        "model_id": 81,
+        "pnp_id": "1394\\E058&51",
+        "driver_name": "Phase One P20",
+        "factory_reset": false
+      },
+      {
+        "model_id": 82,
+        "pnp_id": "1394\\E058&52",
+        "driver_name": "Phase One P25",
+        "factory_reset": false
+      },
+      {
+        "model_id": 83,
+        "pnp_id": "1394\\E058&53",
+        "driver_name": "Phase One P30",
+        "factory_reset": false
+      },
+      {
+        "model_id": 84,
+        "pnp_id": "1394\\E058&54",
+        "driver_name": "Phase One P45",
+        "factory_reset": false
+      },
+      {
+        "model_id": 85,
+        "pnp_id": "1394\\E058&55",
+        "driver_name": "Phase One P21",
+        "factory_reset": false
+      },
+      {
+        "model_id": 96,
+        "pnp_id": "1394\\E058&60",
+        "driver_name": "Phase One P20+",
+        "factory_reset": false
+      },
+      {
+        "model_id": 97,
+        "pnp_id": "1394\\E058&61",
+        "driver_name": "Phase One P25+",
+        "factory_reset": false
+      },
+      {
+        "model_id": 98,
+        "pnp_id": "1394\\E058&62",
+        "driver_name": "Phase One P21+",
+        "factory_reset": false
+      },
+      {
+        "model_id": 99,
+        "pnp_id": "1394\\E058&63",
+        "driver_name": "Phase One P30+",
+        "factory_reset": false
+      },
+      {
+        "model_id": 100,
+        "pnp_id": "1394\\E058&64",
+        "driver_name": "Phase One P45+",
+        "factory_reset": false
+      },
+      {
+        "model_id": 101,
+        "pnp_id": "1394\\E058&65",
+        "driver_name": "Phase One P40+",
+        "factory_reset": false
+      },
+      {
+        "model_id": 102,
+        "pnp_id": "1394\\E058&66",
+        "driver_name": "Phase One P65+",
+        "factory_reset": false
+      },
+      {
+        "model_id": 103,
+        "pnp_id": "1394\\E058&67",
+        "driver_name": "Phase One P45+ BW",
+        "factory_reset": false
+      },
+      {
+        "model_id": 104,
+        "pnp_id": "1394\\E058&68",
+        "driver_name": "Phase One ACHROMATIC+",
+        "factory_reset": false
+      },
+      {
+        "model_id": 112,
+        "pnp_id": "1394\\E058&70",
+        "driver_name": "Phase One IQ140",
+        "factory_reset": false
+      },
+      {
+        "model_id": 113,
+        "pnp_id": "1394\\E058&71",
+        "driver_name": "Phase One IQ160",
+        "factory_reset": false
+      },
+      {
+        "model_id": 114,
+        "pnp_id": "1394\\E058&72",
+        "driver_name": "Phase One IQ180",
+        "factory_reset": false
+      },
+      {
+        "model_id": 115,
+        "pnp_id": "1394\\E058&73",
+        "driver_name": "Phase One IQ240",
+        "factory_reset": false
+      },
+      {
+        "model_id": 116,
+        "pnp_id": "1394\\E058&74",
+        "driver_name": "Phase One IQ260",
+        "factory_reset": false
+      },
+      {
+        "model_id": 117,
+        "pnp_id": "1394\\E058&75",
+        "driver_name": "Phase One IQ280",
+        "factory_reset": false
+      },
+      {
+        "model_id": 118,
+        "pnp_id": "1394\\E058&76",
+        "driver_name": "Phase One IQ160 Achromatic",
+        "factory_reset": false
+      },
+      {
+        "model_id": 119,
+        "pnp_id": "1394\\E058&77",
+        "driver_name": "Phase One IQ260 Achromatic",
+        "factory_reset": false
+      },
+      {
+        "model_id": 128,
+        "pnp_id": "1394\\E058&80",
+        "driver_name": "Phase One IQ250",
+        "factory_reset": false
+      },
+      {
+        "model_id": 129,
+        "pnp_id": "1394\\E058&81",
+        "driver_name": "Phase One IQ150",
+        "factory_reset": false
+      },
+      {
+        "model_id": 130,
+        "pnp_id": "1394\\E058&82",
+        "driver_name": "Phase One IQ3 80MP",
+        "factory_reset": false
+      },
+      {
+        "model_id": 131,
+        "pnp_id": "1394\\E058&83",
+        "driver_name": "Phase One IQ3 60MP",
+        "factory_reset": false
+      },
+      {
+        "model_id": 132,
+        "pnp_id": "1394\\E058&84",
+        "driver_name": "Phase One IQ3 50MP",
+        "factory_reset": false
+      },
+      {
+        "model_id": 133,
+        "pnp_id": "1394\\E058&85",
+        "driver_name": "Phase One TBA",
+        "factory_reset": false
+      },
+      {
+        "model_id": 134,
+        "pnp_id": "1394\\E058&86",
+        "driver_name": "Phase One TBA",
+        "factory_reset": false
+      },
+      {
+        "model_id": 4208,
+        "pnp_id": "1394\\E058&1070",
+        "driver_name": "Phase One iXA140",
+        "factory_reset": false
+      },
+      {
+        "model_id": 4209,
+        "pnp_id": "1394\\E058&1071",
+        "driver_name": "Phase One iXA160",
+        "factory_reset": false
+      },
+      {
+        "model_id": 4210,
+        "pnp_id": "1394\\E058&1072",
+        "driver_name": "Phase One iXA180",
+        "factory_reset": false
+      },
+      {
+        "model_id": 4214,
+        "pnp_id": "1394\\E058&1076",
+        "driver_name": "Phase One iXA160 Achromatic",
+        "factory_reset": false
+      },
+      {
+        "model_id": 4215,
+        "pnp_id": "1394\\E058&1077",
+        "driver_name": "Phase One iXA260 Achromatic",
+        "factory_reset": false
+      },
+      {
+        "model_id": 4224,
+        "pnp_id": "1394\\E058&1080",
+        "driver_name": "Phase One iXA150",
+        "factory_reset": false
+      },
+      {
+        "model_id": 8305,
+        "pnp_id": "1394\\E058&2071",
+        "driver_name": "Phase One iXU160",
+        "factory_reset": false
+      },
+      {
+        "model_id": 8306,
+        "pnp_id": "1394\\E058&2072",
+        "driver_name": "Phase One iXU180",
+        "factory_reset": false
+      },
+      {
+        "model_id": 8310,
+        "pnp_id": "1394\\E058&2076",
+        "driver_name": "Phase One iXU160 Achromatic",
+        "factory_reset": false
+      },
+      {
+        "model_id": 8320,
+        "pnp_id": "1394\\E058&2080",
+        "driver_name": "Phase One iXU150",
+        "factory_reset": false
+      },
+      {
+        "model_id": 8326,
+        "pnp_id": "1394\\E058&2086",
+        "driver_name": "Phase One TBA",
+        "factory_reset": false
+      },
+      {
+        "model_id": 1048673,
+        "pnp_id": "1394\\E058&100061",
+        "driver_name": "Mamiya M22",
+        "factory_reset": false
+      },
+      {
+        "model_id": 1048674,
+        "pnp_id": "1394\\E058&100062",
+        "driver_name": "Mamiya M18",
+        "factory_reset": false
+      },
+      {
+        "model_id": 1048675,
+        "pnp_id": "1394\\E058&100063",
+        "driver_name": "Mamiya M31",
+        "factory_reset": false
+      },
+      {
+        "model_id": 2097264,
+        "pnp_id": "1394\\E058&200070",
+        "driver_name": "Leaf Credo 40",
+        "factory_reset": false
+      },
+      {
+        "model_id": 2097265,
+        "pnp_id": "1394\\E058&200071",
+        "driver_name": "Leaf Credo 60",
+        "factory_reset": false
+      },
+      {
+        "model_id": 2097266,
+        "pnp_id": "1394\\E058&200072",
+        "driver_name": "Leaf Credo 80",
+        "factory_reset": false
+      },
+      {
+        "model_id": 2097280,
+        "pnp_id": "1394\\E058&200080",
+        "driver_name": "Leaf Credo 50",
+        "factory_reset": false
+      }
+    ]
+  },
+  "leaf_inf": {
+    "path": "leaf.inf",
+    "sha256": "aa50e0f16171437967054e84efc0c7c411d530a281d769872486b30039b571b5",
+    "pnp_id": "SBP2\\CREO&LEAF_DIGITAL_BACK&CmdSetId104d8",
+    "provider": "leaf-sbp2",
+    "model_specific_ids": false
+  },
+  "limitations": [
+    "Phase One INF contains Factory Reset=1; it is not a camera model.",
+    "Some native table aliases are not separate INF entries.",
+    "Leaf SBP2 driver ID is shared; individual Leaf model identity requires additional SDK/protocol evidence.",
+    "No Hasselblad proprietary FireWire provider found in the supplied package driver manifests; names in Leaf firmware denote mounts, not confirmed standalone Hasselblad back support."
+  ]
+}

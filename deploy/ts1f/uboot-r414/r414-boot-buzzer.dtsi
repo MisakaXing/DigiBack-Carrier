@@ -1,0 +1,9 @@
+/* Include from the R414 U-Boot control DTS. */
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+
+/ {
+	r414-boot-buzzer {
+		gpios = <&gpio3 RK_PD0 GPIO_ACTIVE_HIGH>;
+	};
+};

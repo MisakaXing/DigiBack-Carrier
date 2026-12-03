@@ -1,0 +1,385 @@
+"""Battery voltage, charge state and negotiated input on the R414."""
+import json
+import fcntl
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+TERMINATION_STEP_MA = 40
+TERMINATION_CODE = 2  # 80 mA.
+ADC_SAMPLE_MASK = 0x30
+CHARGER_INPUT_MASK = 0x07  # REG1B reports VAC2, VAC1 and VBUS presence.
+CHARGE_PROFILE = Path("/etc/phaseone/bq25792-charge.json")
+VOLTAGE_CALIBRATION = Path("/etc/phaseone/battery-voltage-calibration.json")
+SOC_STATE = Path("/run/phaseone-battery-soc.json")
+CAPACITY_MAH = 2400  # Two 3S 1200 mAh packs on the shared battery bus.
+MAX_INTEGRATION_GAP = 10  # Never extrapolate a sample across suspend or a stalled poll.
+VREG_STEP_MV = 10
+VREG_MASK = 0x07ff
+
+
+def transfer(*parts):
+    data = subprocess.check_output(["i2ctransfer", "-y", "5", *parts],
+                                   text=True, timeout=2, stderr=subprocess.PIPE)
+    return bytes(int(x, 16) for x in data.split())
+
+
+def read_charger(reg, count):
+    for delay in (0, .02, .06):
+        if delay:
+            time.sleep(delay)
+        try:
+            data = transfer("w1@0x6b", hex(reg), f"r{count}")
+            if len(data) != count:
+                raise RuntimeError("充电芯片寄存器读取长度异常")
+            return data
+        except subprocess.CalledProcessError as error:
+            last_error = error
+    raise last_error
+
+
+def read(reg, count=1, *, signed=False):
+    return int.from_bytes(read_charger(reg, count), "big", signed=signed)
+
+
+def check_chip():
+    if Path("/sys/bus/i2c/devices/5-006b/driver").exists() or read(0x48) >> 3 != 1:
+        raise RuntimeError("充电芯片暂不可用")
+
+
+def enable_discharge_measurement():
+    control = read(0x14)
+    if not control & 0x20:
+        transfer("w2@0x6b", "0x14", hex(control | 0x20))
+        if not read(0x14) & 0x20:
+            raise RuntimeError("放电测量开关读回失败")
+
+
+def configure_adc_resolution():
+    control = read(0x2e)
+    if control & ADC_SAMPLE_MASK:
+        transfer("w2@0x6b", "0x2e", hex(control & ~ADC_SAMPLE_MASK))
+        control = read(0x2e)
+        if control & ADC_SAMPLE_MASK:
+            raise RuntimeError("ADC 高分辨率档读回失败")
+    return control
+
+
+def apply_charge_voltage():
+    try:
+        profile = json.loads(CHARGE_PROFILE.read_text())
+    except FileNotFoundError:
+        return None
+    except ValueError as error:
+        raise RuntimeError("充电电压配置无效") from error
+    target = profile.get("target_millivolts") if isinstance(profile, dict) else None
+    maximum = profile.get("pack_max_millivolts") if isinstance(profile, dict) else None
+    if (type(target) is not int or type(maximum) is not int
+            or not 3000 <= target <= min(maximum, 18800) or target % VREG_STEP_MV):
+        raise RuntimeError("充电目标电压超出电池规格或不符合寄存器步进")
+
+    code = target // VREG_STEP_MV
+    if read(0x01, 2) & VREG_MASK != code:
+        if read(0x0a) & 0xc0 != 0x80:
+            raise RuntimeError("充电芯片与本机 3S 电池配置不匹配")
+        transfer("w3@0x6b", "0x01", hex(code >> 8), hex(code & 0xff))
+        if read(0x01, 2) & VREG_MASK != code:
+            raise RuntimeError("充电目标电压读回失败")
+    return target
+
+
+def maintain_charger_configuration():
+    watchdog = read(0x10)
+    if watchdog & 0x07:
+        transfer("w2@0x6b", "0x10", hex(watchdog | 0x08))
+    termination = read(0x09)
+    if termination & 0x1f != TERMINATION_CODE:
+        # Bit 6 resets the charger. Never echo it into an ITERM write.
+        transfer("w2@0x6b", "0x09", hex((termination & 0x20) | TERMINATION_CODE))
+        if read(0x09) & 0x1f != TERMINATION_CODE:
+            raise RuntimeError("充电截止电流读回失败")
+    return apply_charge_voltage()
+
+
+def configure():
+    check_chip()
+    enable_discharge_measurement()
+    adc_sample = (configure_adc_resolution() & ADC_SAMPLE_MASK) >> 4
+    target = maintain_charger_configuration()
+    result = {"discharge_measurement": True, "adc_sample": adc_sample,
+              "termination_milliamps": TERMINATION_CODE * TERMINATION_STEP_MA,
+              "termination_enabled": bool(read(0x0f) & 0x02)}
+    if target is not None:
+        result["charge_target_millivolts"] = target
+    return result
+
+
+def battery_voltage(*, fresh=False):
+    control = configure_adc_resolution()
+    if fresh or not control & 0x80:
+        # Calibration uses a single sample, independent of any running average.
+        acquisition = control & ~0x0c if fresh else control
+        request = acquisition | 0xc0
+        completed = False
+        try:
+            if control & 0x80:
+                transfer("w2@0x6b", "0x2e", hex(control & ~0x80))
+            transfer("w2@0x6b", "0x2e", hex(request))
+            for _ in range(25):
+                time.sleep(.05)
+                if not read(0x2e) & 0x80:
+                    completed = True
+                    break
+            else:
+                raise RuntimeError("ADC 转换超时")
+            mv = read(0x3b, 2)
+        finally:
+            if not completed or request & ~0x80 != control:
+                transfer("w2@0x6b", "0x2e", hex(control))
+    else:
+        mv = read(0x3b, 2)
+    if not 8000 <= mv <= 13200:
+        raise RuntimeError("电池电压采样无效")
+    return mv
+
+
+def calibration_factor(reference, raw):
+    if any(type(mv) is not int or not 8000 <= mv <= 13200 for mv in (reference, raw)):
+        raise ValueError("请输入 8.000–13.200 V 的电池母线实测电压")
+    factor = reference / raw
+    if not 0.95 <= factor <= 1.05:
+        raise ValueError("实测值与 ADC 读数相差超过 5%，请核对测点和单位")
+    return factor
+
+
+def load_voltage_calibration():
+    try:
+        profile = json.loads(VOLTAGE_CALIBRATION.read_text())
+        return calibration_factor(profile["reference_millivolts"], profile["adc_millivolts"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 1.0
+
+
+def require_battery_power():
+    if read(0x1b) & CHARGER_INPUT_MASK:
+        raise RuntimeError("请拔掉充电器后再校准")
+
+
+def calibrate_voltage(reference):
+    check_chip()
+    require_battery_power()
+    # Ensure VBAT is enabled before requesting a dedicated conversion.
+    disabled = read(0x2f)
+    if disabled & 0x10:
+        transfer("w2@0x6b", "0x2f", hex(disabled & ~0x10))
+    raw = battery_voltage(fresh=True)
+    factor = calibration_factor(reference, raw)
+    profile = {"reference_millivolts": reference, "adc_millivolts": raw}
+    with tempfile.NamedTemporaryFile(mode="w", dir=VOLTAGE_CALIBRATION.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(profile, stream)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            require_battery_power()
+            os.replace(temporary, VOLTAGE_CALIBRATION)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return dict(profile, voltage_calibration_factor=factor)
+
+
+def battery_measurements(present, *, fresh=False):
+    current_available = True
+    try:
+        enable_discharge_measurement()
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        current_available = present
+    disabled = read(0x2f)
+    if disabled & 0x50:  # Restore both VBAT and IBAT after a charger reset.
+        transfer("w2@0x6b", "0x2f", hex(disabled & ~0x50))
+        disabled = read(0x2f)
+    if disabled & 0x10:
+        raise RuntimeError("电池电压 ADC 通道未开启")
+    raw = battery_voltage(fresh=True) if fresh else battery_voltage()
+    factor = load_voltage_calibration()
+    mv = round(raw * factor)
+    if not fresh and estimate(mv) == 0:
+        raw = battery_voltage(fresh=True)
+        mv = round(raw * factor)
+    result = {"millivolts": mv, "adc_millivolts": raw,
+              "voltage_calibration_factor": factor, "estimate": estimate(mv)}
+    try:
+        if current_available and not disabled & 0x40:
+            ma = read(0x33, 2, signed=True)
+            if -8000 <= ma <= 8000:
+                result["battery_milliamps"] = ma
+                if present:
+                    result["charge_milliamps"] = max(0, ma)
+                    result["charge_milliwatts"] = round(mv * max(0, ma) / 1000)
+                result["discharge_milliwatts"] = round(mv * max(0, -ma) / 1000)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return result
+
+
+def estimate(mv):
+    # Approximate resting voltage of the common 3S lithium-ion pack.
+    curve = [(3200, 0), (3500, 5), (3650, 15), (3750, 35),
+             (3830, 55), (3950, 75), (4080, 90), (4200, 100)]
+    cell = mv / 3
+    for (lo, a), (hi, b) in zip(curve, curve[1:]):
+        if cell <= hi:
+            return round(a + (b-a)*max(0, (cell-lo)/(hi-lo)))
+    return 100
+
+
+def estimate_soc(sample, *, now=None):
+    """Integrate signed battery current and hold the estimate across power transitions."""
+    if now is None:
+        now = time.monotonic()
+    try:
+        previous = json.loads(SOC_STATE.read_text())
+        percent = float(previous["percent"])
+        elapsed = now - float(previous["time"])
+        if not math.isfinite(percent) or not 0 <= percent <= 100 or not elapsed >= 0:
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        previous = {}
+        percent = sample.get("estimate")
+        elapsed = 0
+    if percent is None:
+        return None
+
+    connected = sample["connected"]
+    same_source = connected == previous.get("connected")
+    voltage_estimate = sample.get("estimate")
+    current = sample.get("battery_milliamps") if voltage_estimate is not None else None
+    previous_current = previous.get("current")
+    continuous = (0 < elapsed <= MAX_INTEGRATION_GAP and same_source
+                  and type(current) is int and type(previous_current) is int)
+    rest_seconds = full_seconds = 0.
+    if continuous:
+        average_ma = (current + previous_current) / 2
+        percent += average_ma * elapsed * 100 / (3600 * CAPACITY_MAH)
+        if not connected and max(abs(current), abs(previous_current)) <= 30:
+            rest_seconds = previous.get("rest_seconds", 0) + elapsed
+            if rest_seconds >= 120:
+                correction = min(elapsed / 60, abs(voltage_estimate - percent))
+                percent += math.copysign(correction, voltage_estimate - percent)
+
+        target = sample.get("charge_target_millivolts", 12600)
+        if (sample["complete"] and previous.get("complete") and -20 <= current <= 120
+                and sample.get("millivolts", 0) >= target - 300):
+            full_seconds = previous.get("full_seconds", 0) + elapsed
+            if full_seconds >= 15:
+                percent += min(elapsed / 20, max(0., 100 - percent))
+
+    percent = max(0., min(100., percent))
+    snapshot = {"percent": percent, "time": now, "current": current, "connected": connected,
+                "complete": sample["complete"], "rest_seconds": rest_seconds, "full_seconds": full_seconds}
+    # A missed poll can use the two measured endpoints once a new reading arrives.
+    if current is None and same_source and elapsed <= MAX_INTEGRATION_GAP and type(previous_current) is int:
+        snapshot.update(time=previous["time"], current=previous_current)
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=SOC_STATE.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                json.dump(snapshot, stream)
+                stream.flush()
+                os.replace(temporary, SOC_STATE)
+            finally:
+                temporary.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return round(percent)
+
+
+def protocol_reading():
+    attempts = []
+    for address in ("0x22", "0x23"):
+        try:
+            flags, = transfer("w1@" + address, "0x09", "r1")
+        except (OSError, subprocess.SubprocessError) as error:
+            attempts.append({"address": address, "error": str(error)})
+            continue
+        labels = [label for bit, label in ((4, "USB PD EPR"), (3, "USB PD"), (2, "QC 3.0"),
+                  (1, "QC 2.0"), (0, "BC 1.2")) if flags & (1 << bit)]
+        return {"chip": "CH224A", "bus": 5, "address": address, "register": "0x09",
+                "raw": flags, "protocols": labels, "label": labels[0] if labels else "无快充协议",
+                "attempts": attempts}
+    return {"chip": "CH224A", "bus": 5, "register": "0x09", "raw": None,
+            "protocols": [], "label": "暂未读到协议", "attempts": attempts}
+
+
+def protocol():
+    return protocol_reading()["label"]
+
+
+def charge_state(present, phase, battery_milliamps):
+    if not present:
+        return "电池供电", False
+    if phase == 7:
+        return "已充满", False
+    names = ["已接入 · 未充电", "涓流充电", "预充电", "恒流充电", "恒压充电",
+             "状态未知", "补充充电", "已充满"]
+    charging_phase = phase in (1, 2, 3, 4, 6)
+    charging = charging_phase if battery_milliamps is None else battery_milliamps > 0
+    if not charging:
+        return "电池没有在充电", False
+    return names[phase] if charging_phase else "正在充电", True
+
+
+def sample(*, startup=False):
+    check_chip()
+    status, stage = read_charger(0x1b, 2)
+    present = bool(status & CHARGER_INPUT_MASK)
+    phase = stage >> 5
+    result = {"connected": present, "complete": present and phase == 7,
+              "calibration_allowed": not bool(status & CHARGER_INPUT_MASK),
+              "protocol": protocol() if present else "未接入"}
+    if present:
+        try:
+            target = maintain_charger_configuration()
+            if type(target) is int:
+                result["charge_target_millivolts"] = target
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            result["charger_configuration_error"] = str(error)
+    try:
+        measurements = battery_measurements(present, fresh=True) if startup else battery_measurements(present)
+        result.update(measurements)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        result["battery_adc_error"] = str(error)
+    soc = estimate_soc(result)
+    if soc is not None:
+        result["soc_estimate"] = soc
+    label, charging = charge_state(present, phase, result.get("battery_milliamps"))
+    result.update(status=label, charging=charging,
+                  external_power_only=present and not charging and not result["complete"])
+    return result
+
+
+if __name__ == "__main__":
+    try:
+        with open("/run/phaseone-battery-adc.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            args = sys.argv[1:]
+            if args == ["--configure"]:
+                print(json.dumps(configure()))
+            elif args == ["--startup"]:
+                print(json.dumps(sample(startup=True), ensure_ascii=False))
+            elif len(args) == 2 and args[0] == "--calibrate-voltage":
+                print(json.dumps(calibrate_voltage(int(args[1])), ensure_ascii=False))
+            elif args:
+                raise ValueError("无效的电池服务命令")
+            else:
+                print(json.dumps(sample(), ensure_ascii=False))
+    except Exception as error:
+        print(json.dumps({"error": str(error)}, ensure_ascii=False))
+        if sys.argv[1:]:
+            raise SystemExit(1)

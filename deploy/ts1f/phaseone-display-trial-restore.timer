@@ -1,0 +1,9 @@
+[Unit]
+Description=Restore next-boot display overlay 45 seconds after startup
+
+[Timer]
+OnBootSec=45
+Unit=phaseone-display-trial-restore.service
+
+[Install]
+WantedBy=timers.target

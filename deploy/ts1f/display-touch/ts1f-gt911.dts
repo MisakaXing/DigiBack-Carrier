@@ -1,0 +1,61 @@
+/dts-v1/;
+/plugin/;
+/ {
+    compatible = "rockchip,rk3566";
+    fragment@0 {
+        target = <&ov5695>;
+        __overlay__ { status = "disabled"; };
+    };
+    fragment@1 {
+        target = <&i2c1>;
+        __overlay__ {
+            status = "okay";
+            clock-frequency = <100000>;
+            #address-cells = <1>;
+            #size-cells = <0>;
+            touchscreen@5d {
+                compatible = "goodix,gt911";
+                pinctrl-names = "default";
+                pinctrl-0 = <&ts1f_touch_pins>;
+                reg = <0x5d>;
+                AVDD28-supply = <&ts1f_touch_vdd33>;
+                VDDIO-supply = <&ts1f_touch_vdd33>;
+                interrupt-parent = <&gpio3>;
+                interrupts = <5 2>;
+                irq-gpios = <&gpio3 5 0>;
+                reset-gpios = <&gpio3 2 0>;
+                touchscreen-size-x = <1080>;
+                touchscreen-size-y = <1920>;
+                status = "okay";
+            };
+        };
+    };
+    fragment@2 {
+        target-path = "/ts1f-backlight";
+        __overlay__ { default-brightness-level = <11>; };
+    };
+    fragment@3 {
+        target-path = "/";
+        __overlay__ {
+            /* Actual 3.3V LDO on the display module, fed by its switched 5V input. */
+            ts1f_touch_vdd33: ts1f-touch-vdd33 {
+                compatible = "regulator-fixed";
+                regulator-name = "ts1f-touch-module-3v3";
+                regulator-min-microvolt = <3300000>;
+                regulator-max-microvolt = <3300000>;
+                vin-supply = <&ts1f_lcd5v>;
+                startup-delay-us = <50000>;
+            };
+        };
+    };
+    fragment@4 {
+        target = <&pinctrl>;
+        __overlay__ {
+            ts1f-touch {
+                ts1f_touch_pins: ts1f-touch-pins {
+                    rockchip,pins = <3 2 0 &pcfg_pull_up>, <3 5 0 &pcfg_pull_up>;
+                };
+            };
+        };
+    };
+};

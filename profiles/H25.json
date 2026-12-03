@@ -1,0 +1,171 @@
+{
+  "model": "H 25",
+  "model_id": 80,
+  "provider": "phase-one-csr",
+  "profile_version": 1,
+  "raw_width": 4134,
+  "raw_height": 5488,
+  "crop": [
+    26,
+    22,
+    4096,
+    5455
+  ],
+  "cfa": "GBRG",
+  "display_flip": 6,
+  "display_rotation_clockwise_degrees": 90,
+  "white_level": 65535,
+  "black_correction": false,
+  "color_matrix": [
+    1.25999999,
+    -0.2399999946,
+    -0.01999999955,
+    -0.0700000003,
+    1.129999995,
+    -0.05999999866,
+    0.05999999866,
+    -0.4099999964,
+    1.350000024
+  ],
+  "color_matrix_domain": "linear camera RGB after WB -> linear ROMM/ProPhoto RGB; row-major 3x3",
+  "color_matrix_scope": "H25 reference matrix from Phase One file tag 0x106 in two reference files from serial CC000252; not CC001193-specific factory calibration",
+  "default_color_pipeline": "generic",
+  "recommended_render_options": {
+    "color_pipeline": "generic",
+    "wb_mode": "auto",
+    "wb_method": "grayness-index",
+    "source_calibration": false
+  },
+  "factory_daylight_wb": [
+    3.246302566908419,
+    1,
+    1.0996611638830587
+  ],
+  "factory_daylight_wb_source": "LibRaw 0.21.5 pre_mul from H25 static daylight color coefficients, normalized by green; fallback prior only, not current scene/as-shot WB",
+  "reference_sample_serial": "CC000252",
+  "target_observed_serial": "CC001193",
+  "target_observed_guid": "00e05800008404a9",
+  "hardware_geometry_scope": "root agent observed CSCSR+4/+8 = 4134x5488, pixel_format=0x4000, base_iso=50 on CC001193; sample pixel CFA/crop corroborates file metadata",
+  "source_calibration": {
+    "available_for_target_serial": false,
+    "do_not_apply": [
+      "LightPhase BB010542 Q13 gain grids",
+      "LightPhase native Kelvin/tint constants",
+      "LightPhase FilmV9/ICC pipeline",
+      "reference CC000252 calibration data"
+    ]
+  },
+  "raw_reference_sources": [
+    {
+      "file": "evidence/web-samples-20261028/H25_Outdoor.IIQ",
+      "sha256": "672a1bf9c2b9b43484f0549ce23a6bf8963efd4338cbc08592a2694c8a463eb6",
+      "serial": "CC000252",
+      "raw_dimensions": [
+        4134,
+        5488
+      ],
+      "crop": [
+        26,
+        22,
+        4096,
+        5455
+      ],
+      "cfa": "GBRG",
+      "flip": 6,
+      "camera_to_romm": [
+        1.25999999,
+        -0.2399999946,
+        -0.01999999955,
+        -0.0700000003,
+        1.129999995,
+        -0.05999999866,
+        0.05999999866,
+        -0.4099999964,
+        1.350000024
+      ],
+      "matrix_exact_le_f32_byte_offsets": [
+        1593068
+      ],
+      "metadata_probe": "evidence/h25-profile-20261030/Outdoor-probe.json"
+    },
+    {
+      "file": "evidence/web-samples-20261028/H25_IT8_Card.TIF",
+      "sha256": "0683dbd9203c8b13040bc37eca41089c779c609cca2de76709c010dbee834bee",
+      "serial": "CC000252",
+      "raw_dimensions": [
+        4134,
+        5488
+      ],
+      "crop": [
+        26,
+        22,
+        4096,
+        5455
+      ],
+      "cfa": "GBRG",
+      "flip": 6,
+      "camera_to_romm": [
+        1.25999999,
+        -0.2399999946,
+        -0.01999999955,
+        -0.0700000003,
+        1.129999995,
+        -0.05999999866,
+        0.05999999866,
+        -0.4099999964,
+        1.350000024
+      ],
+      "matrix_exact_le_f32_byte_offsets": [
+        46044936,
+        47638092
+      ],
+      "metadata_probe": "evidence/h25-profile-20261030/IT8-probe.json"
+    }
+  ],
+  "captureone_icc_profiles": [
+    {
+      "file": "profiles/h25-icc/PhaseOneH25-Generic - Easy Gray.icm",
+      "source": "PhaseOneH25-Generic - Easy Gray.icm",
+      "sha256": "d70bca9f725569b3541818262611769110237a77bc84e4cdac3763e2104739a1",
+      "bytes": 219440
+    },
+    {
+      "file": "profiles/h25-icc/PhaseOneH25-Generic.icm",
+      "source": "PhaseOneH25-Generic.icm",
+      "sha256": "36879fbf9eb36c075aa1dda0b91343b0fb2b8de1205b3df85bffbfdcafc202d9",
+      "bytes": 219316
+    },
+    {
+      "file": "profiles/h25-icc/PhaseOneH25-Outdoor Daylight.icm",
+      "source": "PhaseOneH25-Outdoor Daylight.icm",
+      "sha256": "5f45a747e5dd1355df8028a2660e91732980235094bce1aae5acd3e9f733d9e1",
+      "bytes": 219340
+    },
+    {
+      "file": "profiles/h25-icc/PhaseOneH25-Portrait Natural.icm",
+      "source": "PhaseOneH25-Portrait Natural.icm",
+      "sha256": "5a15f7d0f1fcb4761fe2a5007b2a31aabddd527321c21af78739fb9b42173231",
+      "bytes": 219340
+    },
+    {
+      "file": "profiles/h25-icc/PhaseOneH25-Product Flash.icm",
+      "source": "PhaseOneH25-Product Flash.icm",
+      "sha256": "6d95d860e736376bab33db321e35756f8f3bfa2f5cc1a5ef4ba7df0627b5f51e",
+      "bytes": 219336
+    },
+    {
+      "file": "profiles/h25-icc/PhaseOneH25-Product Tungsten.icm",
+      "source": "PhaseOneH25-Product Tungsten.icm",
+      "sha256": "9cce9012213d34e3d53b31a5dfeb33e4c16647b9f287ad1b7b0a039c70aa1201",
+      "bytes": 219340
+    }
+  ],
+  "icc_status": "original H25 ICC resources preserved byte-for-byte; not automatically applied by generic renderer and complete C1 H25 input/tone domains are not yet validated",
+  "limitations": [
+    "Reference matrix has no same-RAW original Capture One JPEG/TIFF baseline.",
+    "Per-serial matched-dark, row calibration and defects are not reproduced.",
+    "File flip6 is a display transform; full raw Bayer coordinates remain unchanged.",
+    "0 black in LibRaw metadata is not a measurement of target CC001193 live dark current or black clamp.",
+    "Factory daylight WB is an algorithm prior and must not be reported as measured as-shot WB."
+  ]
+}

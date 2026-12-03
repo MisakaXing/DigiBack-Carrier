@@ -1,0 +1,23 @@
+{
+  "date": "2026-11-04",
+  "target": "Capture One 9 ImgCoreDll.dll",
+  "target_sha256": "8dc3788fa14ec1c1f3fee552a0a2d2a358aeeba807d4cfe3c9da87815937fe62",
+  "model_constants": "evidence/model-wb-catalog-20261104/model-wb-catalog.json tables[kelvin:0x180619420]; COMPLETE 11 points including 20000K, plus four native named presets",
+  "scope": "Executed original mapped converter and shared AWB outer/tile machine code with H25 factory points/provider presets. Per-back temperature factors unit. Never runs DLLMain; host substitutes memory/metadata/buffer/IPP scalar adapters as documented in original LP harness. Not full H25 application or source-proxy calibration equivalence.",
+  "result": {
+    "kelvin_cases": 4195,
+    "max_gain_error": 4.29153e-06,
+    "max_kelvin_error": 0.00390625,
+    "max_tint_error": 9.91821e-05,
+    "outer_cases": 256,
+    "max_outer_gain_error": 2.14577e-06
+  },
+  "files": {
+    "tests/h25_kelvin_native_probe.c": "c8f53671ccb74a5cc2cb775de4df6a927cb2af75326836db5c7e053a2308a23d",
+    "tests/h25_native_outer_probe.c": "c543bc5a8ff1a17457564880bb0a75bb9c547bb9ccbff6ff8758ba6d3e9ebac7",
+    "tests/fixtures/h25-native-kelvin-grid.txt": "4f252b9fde50f51c20346ec4e86cc59eef1ccce47da2400c3765e9526c432fc1",
+    "tests/fixtures/h25-native-outer.txt": "020cdc68c2499173bdd5e0d1e6923901611b77f2f00a1e5d9d2e9e431ed45425"
+  },
+  "correction": "Initial <=12000K extraction omitted the original 20000K point. Those earlier 10-point fixtures were only a provider-substitute math test. Current fixtures regenerated with complete 11-point H25 model table.",
+  "kelvin_points": 11
+}

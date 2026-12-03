@@ -1,0 +1,14 @@
+[Unit]
+Description=Mount the reserved DigiBack capture workspace
+Requires=phaseone-update-recover.service
+After=phaseone-update-recover.service
+Before=phaseone-ts1f.service
+RequiresMountsFor=/userdata/phaseone
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -ec 'helper=/userdata/phaseone/app/current/share/tools/capture_spool.py; test -f "$$helper" || helper=/usr/local/lib/phaseone/capture_spool.py; exec /usr/bin/python3 -B "$$helper" mount'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

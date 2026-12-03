@@ -1,0 +1,13 @@
+[Unit]
+Description=Restore original disk driver after one TS1F GUID boot trial
+DefaultDependencies=no
+After=local-fs.target
+Before=systemd-modules-load.service
+ConditionPathExists=/userdata/phaseone/guid-trial.pending
+
+[Service]
+Type=simple
+ExecStart=/bin/sh /userdata/phaseone/guid-trial-rollback.sh
+
+[Install]
+WantedBy=sysinit.target

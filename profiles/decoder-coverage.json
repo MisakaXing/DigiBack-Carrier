@@ -1,0 +1,2087 @@
+{
+  "scope": "Capture One 9.0.1 shipped artifacts; catalog is a superset, exact driver IDs and SDK provider filtering kept distinct. This is stage coverage, not a promise of all-model capture support.",
+  "phase_one_models": 60,
+  "leaf_catalog_models": 39,
+  "phase_one_exact_driver_camera_ids": 55,
+  "source_sha256": {
+    "capture_core": "40d2d17accc9274a5c1d6f69e7dcf11a96be1a91a6c0c0a3fe137d7d47b75c99",
+    "leaf_sdk": "072ab9b92ef45be881fd02ae3834e6c226c155d553952d224bcdace41bb83c20"
+  },
+  "profiles": [
+    {
+      "provider": "phase-one-csr",
+      "model_id": 76,
+      "sdk_model_type": null,
+      "model": "FX",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 66,
+      "sdk_model_type": null,
+      "model": "LightPhase",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-legacy-headerless",
+      "capture_implementation": "implemented-live-geometry-gated",
+      "raw_layout": {
+        "width": 3120,
+        "height": 2060,
+        "sample_bytes": 2,
+        "wire_byte_order": "big",
+        "host_byte_order": "little",
+        "packet_header_bytes": 0,
+        "packet_bytes": 2048,
+        "crop": [
+          22,
+          6,
+          3072,
+          2047
+        ],
+        "cfa": "GBRG",
+        "display_flip": null,
+        "geometry_source": "BB010542 live and native IIQ; display flip not guessed"
+      },
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "lightphase-native-math-unit-back-calibration",
+      "color_resources": [
+        "LightPhase Product Flash",
+        "LightPhase Product Tungsten",
+        "LightPhase Outdoor Daylight",
+        "LightPhase Portrait Natural"
+      ],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json",
+        "docs/ARM_BRINGUP.md",
+        "docs/C1_AWB_EXACT_FOLLOWUP.md"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 72,
+      "sdk_model_type": null,
+      "model": "H 5",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 74,
+      "sdk_model_type": null,
+      "model": "H 10-6M",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 70,
+      "sdk_model_type": null,
+      "model": "H 10-11M",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 71,
+      "sdk_model_type": null,
+      "model": "H 101",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 68,
+      "sdk_model_type": null,
+      "model": "H 20",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 80,
+      "sdk_model_type": null,
+      "model": "H 25",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-legacy-header4",
+      "capture_implementation": "implemented-live-geometry-gated",
+      "raw_layout": {
+        "width": 4134,
+        "height": 5488,
+        "sample_bytes": 2,
+        "wire_byte_order": "big",
+        "host_byte_order": "little",
+        "packet_header_bytes": 4,
+        "packet_bytes": 4096,
+        "crop": [
+          26,
+          22,
+          4096,
+          5455
+        ],
+        "cfa": "GBRG",
+        "display_flip": 6,
+        "geometry_source": "native H25 IIQ plus CC001193/CC001454 live data"
+      },
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "h25-native-model-table",
+      "color_resources": [
+        "H25 Generic",
+        "H25 Generic - Easy Gray",
+        "H25 Product Flash",
+        "H25 Product Tungsten",
+        "H25 Outdoor Daylight",
+        "H25 Portrait Natural"
+      ],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json",
+        "docs/H25_LEGACY_CAPTURE_20261030.md",
+        "evidence/c1-h25-native-20261104/README.md"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 81,
+      "sdk_model_type": null,
+      "model": "P20",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 82,
+      "sdk_model_type": null,
+      "model": "P25",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "p25-iiq-as-shot-and-model-specific-kelvin-table",
+      "color_resources": [
+        "profiles/capture-one-db/manifest.json",
+        "profiles/capture-one-db/icc/PhaseOneP25-Product Flash.icm",
+        "profiles/capture-one-db/curves/PhaseOneP25-Auto.fcrv",
+        "profiles/capture-one-db/curves/PhaseOneP25-Film Standard.fcrv"
+      ],
+      "evidence": [
+        "docs/P25_CAPTUREONE_REA_20261123.md",
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 96,
+      "sdk_model_type": null,
+      "model": "P20+",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 97,
+      "sdk_model_type": null,
+      "model": "P25+",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 85,
+      "sdk_model_type": null,
+      "model": "P21",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 98,
+      "sdk_model_type": null,
+      "model": "P21+",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 83,
+      "sdk_model_type": null,
+      "model": "P30",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 99,
+      "sdk_model_type": null,
+      "model": "P30+",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 84,
+      "sdk_model_type": null,
+      "model": "P45",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 100,
+      "sdk_model_type": null,
+      "model": "P45+",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 103,
+      "sdk_model_type": null,
+      "model": "P45+ BW",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 104,
+      "sdk_model_type": null,
+      "model": "ACHROMATIC+",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 101,
+      "sdk_model_type": null,
+      "model": "P40+",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 102,
+      "sdk_model_type": null,
+      "model": "P65+",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 112,
+      "sdk_model_type": null,
+      "model": "IQ140",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 113,
+      "sdk_model_type": null,
+      "model": "IQ160",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 114,
+      "sdk_model_type": null,
+      "model": "IQ180",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 115,
+      "sdk_model_type": null,
+      "model": "IQ240",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 116,
+      "sdk_model_type": null,
+      "model": "IQ260",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 117,
+      "sdk_model_type": null,
+      "model": "IQ280",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 118,
+      "sdk_model_type": null,
+      "model": "IQ160 Achromatic",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 119,
+      "sdk_model_type": null,
+      "model": "IQ260 Achromatic",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 128,
+      "sdk_model_type": null,
+      "model": "IQ250",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 129,
+      "sdk_model_type": null,
+      "model": "IQ150",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 130,
+      "sdk_model_type": null,
+      "model": "IQ3 80MP",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 131,
+      "sdk_model_type": null,
+      "model": "IQ3 60MP",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 132,
+      "sdk_model_type": null,
+      "model": "IQ3 50MP",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 133,
+      "sdk_model_type": null,
+      "model": "IQ3 60MP Achromatic",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 134,
+      "sdk_model_type": null,
+      "model": "IQ3 100MP",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 4208,
+      "sdk_model_type": null,
+      "model": "iXA140",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 4209,
+      "sdk_model_type": null,
+      "model": "iXA160",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 4210,
+      "sdk_model_type": null,
+      "model": "iXA180",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 4214,
+      "sdk_model_type": null,
+      "model": "iXA160 Achromatic",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 4215,
+      "sdk_model_type": null,
+      "model": "iXA260 Achromatic",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 4224,
+      "sdk_model_type": null,
+      "model": "iXA150",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 8305,
+      "sdk_model_type": null,
+      "model": "iXU160",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 8306,
+      "sdk_model_type": null,
+      "model": "iXU180",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 8310,
+      "sdk_model_type": null,
+      "model": "iXU160 Achromatic",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 8320,
+      "sdk_model_type": null,
+      "model": "iXU150",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 8326,
+      "sdk_model_type": null,
+      "model": "iXU1000",
+      "parent_model_id": null,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 106,
+      "sdk_model_type": null,
+      "model": "UWone",
+      "parent_model_id": null,
+      "firewire_registration": "catalog-only",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 1048672,
+      "sdk_model_type": null,
+      "model": "M16",
+      "parent_model_id": 96,
+      "firewire_registration": "catalog-only",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 1048674,
+      "sdk_model_type": null,
+      "model": "M18",
+      "parent_model_id": 98,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 1048673,
+      "sdk_model_type": null,
+      "model": "M22",
+      "parent_model_id": 97,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 1048675,
+      "sdk_model_type": null,
+      "model": "M31",
+      "parent_model_id": 99,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 1048676,
+      "sdk_model_type": null,
+      "model": "M39",
+      "parent_model_id": 100,
+      "firewire_registration": "catalog-only",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 1048677,
+      "sdk_model_type": null,
+      "model": "M40",
+      "parent_model_id": 101,
+      "firewire_registration": "catalog-only",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 1048678,
+      "sdk_model_type": null,
+      "model": "M60",
+      "parent_model_id": 102,
+      "firewire_registration": "catalog-only",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 2097264,
+      "sdk_model_type": null,
+      "model": "Credo 40",
+      "parent_model_id": 112,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 2097265,
+      "sdk_model_type": null,
+      "model": "Credo 60",
+      "parent_model_id": 113,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 2097266,
+      "sdk_model_type": null,
+      "model": "Credo 80",
+      "parent_model_id": 114,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "phase-one-csr",
+      "model_id": 2097280,
+      "sdk_model_type": null,
+      "model": "Credo 50",
+      "parent_model_id": 128,
+      "firewire_registration": "exact-driver-id",
+      "transport_route": "phase-one-csr-live-capability-dispatch",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "phase-one-tag-directory-by-version-and-tag",
+      "calibration_binding": "serial-and-calibration-identifiers",
+      "white_balance_route": "model-specific-table-required",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/models-captureone9.json",
+        "profiles/firewire-drivers-captureone9.json"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 1,
+      "model": "Leaf DCB II LIVE",
+      "parent_model_id": null,
+      "firewire_registration": "legacy-or-name-only-catalog",
+      "provider_filter_bit": 1,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 2,
+      "model": "Leaf Volare",
+      "parent_model_id": null,
+      "firewire_registration": "legacy-or-name-only-catalog",
+      "provider_filter_bit": 1,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 3,
+      "model": "Leaf Cantare",
+      "parent_model_id": null,
+      "firewire_registration": "legacy-or-name-only-catalog",
+      "provider_filter_bit": 1,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": null,
+      "model": "Leaf Cantare XY",
+      "parent_model_id": null,
+      "firewire_registration": "legacy-or-name-only-catalog",
+      "provider_filter_bit": null,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 4,
+      "model": "Leaf C-Most",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 1,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 5,
+      "model": "Leaf Valeo 6",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 2,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 6,
+      "model": "Leaf Valeo 11",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 2,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 7,
+      "model": "Leaf Valeo 22",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 2,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 8,
+      "model": "Leaf Valeo 11p",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 2,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 9,
+      "model": "Leaf Valeo 17",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 2,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 10,
+      "model": "Leaf Valeo 4",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 2,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 11,
+      "model": "Leaf Aptus 17",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 3,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 12,
+      "model": "Leaf Aptus 22",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 3,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 13,
+      "model": "Leaf Aptus 75",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 3,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 14,
+      "model": "Leaf Aptus 65",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 3,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 15,
+      "model": "Leaf Aptus 54S",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 3,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 16,
+      "model": "Leaf Aptus 65S",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 3,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 17,
+      "model": "Leaf Aptus 75S",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 3,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 18,
+      "model": "Leaf AFi 5",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 3,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 19,
+      "model": "Leaf AFi 6",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 3,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 20,
+      "model": "Leaf AFi 7",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 3,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 21,
+      "model": "Leaf AFi-II 7",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 23,
+      "model": "Leaf AFi-II 6i",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 24,
+      "model": "Leaf Aptus-II 6",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 22,
+      "model": "Leaf Aptus-II 7",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 27,
+      "model": "Leaf Aptus-II 10",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 33,
+      "model": "Leaf Aptus-II 10R",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 34,
+      "model": "Leaf Aptus-II 8",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 36,
+      "model": "Leaf Aptus-II 12",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 37,
+      "model": "Leaf Aptus-II 12R",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 25,
+      "model": "Leaf AFi-II 10",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 38,
+      "model": "Leaf AFi-II 12",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 26,
+      "model": "Leaf AFi-II 6",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 28,
+      "model": "Leaf Aptus-II 5",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 4,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 29,
+      "model": "Mamiya DM 56",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 5,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 30,
+      "model": "Mamiya DM 33",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 5,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 31,
+      "model": "Mamiya DM 28",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 5,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 32,
+      "model": "Mamiya DM 22",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 5,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    },
+    {
+      "provider": "leaf-sbp2",
+      "model_id": null,
+      "sdk_model_type": 35,
+      "model": "Mamiya DM 40",
+      "parent_model_id": null,
+      "firewire_registration": "provider-filtered-sdk-type",
+      "provider_filter_bit": 5,
+      "transport_route": "leaf-sbp2-vendor-cdb",
+      "capture_implementation": "not-implemented",
+      "raw_layout": null,
+      "calibration_route": "leaf-sdk-model-specific-not-implemented",
+      "calibration_binding": "serial-and-leaf-calibration-identity-required",
+      "white_balance_route": "leaf-model-specific-not-implemented",
+      "color_resources": [],
+      "evidence": [
+        "docs/C1_FIREWIRE_MODEL_REGISTRY_20261028.md",
+        "profiles/leaf-models-captureone9.json",
+        "docs/LEAF_SBP2_IDENTIFICATION_20261028.md"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "rockchip,rk3566";
+
+    /* Keep the portrait MIPI panel on VP0. HDMI has its own timing on VP1. */
+    fragment@0 {
+        target = <&hdmi_in_vp0>;
+        __overlay__ { status = "disabled"; };
+    };
+    fragment@1 {
+        target = <&vp0_out_hdmi>;
+        __overlay__ { status = "disabled"; };
+    };
+    fragment@2 {
+        target = <&hdmi_in_vp1>;
+        __overlay__ { status = "okay"; };
+    };
+    fragment@3 {
+        target = <&vp1_out_hdmi>;
+        __overlay__ { status = "okay"; };
+    };
+    fragment@4 {
+        target = <&route_hdmi>;
+        __overlay__ {
+            /* The U-Boot logo was programmed on VP0. Let Linux modeset VP1. */
+            status = "disabled";
+            connect = <&vp1_out_hdmi>;
+        };
+    };
+
+    /* RK3566's *1 windows share the corresponding *0 framebuffer. Use
+     * independent Smart0 and Esmart0 windows for the two scanout buffers.
+     * The vendor driver requires the masks to cover all six windows. */
+    fragment@5 {
+        target = <&vp0>;
+        __overlay__ {
+            rockchip,plane-mask = <0x31>;
+            rockchip,primary-plane = <4>;
+        };
+    };
+    fragment@6 {
+        target = <&vp1>;
+        __overlay__ {
+            rockchip,plane-mask = <0x0e>;
+            rockchip,primary-plane = <2>;
+        };
+    };
+    fragment@7 {
+        target = <&vop>;
+        __overlay__ {
+            /* PLL_VPLL, PLL_HPLL, DCLK_VOP0, DCLK_VOP1 in rk3568-cru.h. */
+            assigned-clocks = <&cru 5>, <&pmucru 2>, <&cru 223>, <&cru 224>;
+            assigned-clock-parents = <0>, <0>, <&cru 5>, <&pmucru 2>;
+            assigned-clock-rates = <121000000 148500000 121000000 148500000>;
+        };
+    };
+};

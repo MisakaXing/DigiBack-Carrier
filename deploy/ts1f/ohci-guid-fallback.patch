@@ -1,0 +1,35 @@
+--- a/ohci.c
++++ b/ohci.c
+@@ -378,6 +378,10 @@
+ };
+ 
+ /* This overrides anything that was found in ohci_quirks[]. */
++static unsigned long long param_guid;
++module_param_named(guid, param_guid, ullong, 0444);
++MODULE_PARM_DESC(guid, "Locally assigned GUID fallback for a VIA VT6315 without EEPROM; nonzero hardware GUIDs take precedence");
++
+ static int param_quirks;
+ module_param_named(quirks, param_quirks, int, 0644);
+ MODULE_PARM_DESC(quirks, "Chip quirks (default = 0"
+@@ -3741,6 +3745,21 @@
+ 	link_speed = bus_options & 0x7;
+ 	guid = ((u64) reg_read(ohci, OHCI1394_GUIDHi) << 32) |
+ 		reg_read(ohci, OHCI1394_GUIDLo);
++	if (!guid && param_guid && dev->vendor == PCI_VENDOR_ID_VIA &&
++	    dev->device == PCI_DEVICE_ID_VIA_VT6315) {
++		guid = param_guid;
++		reg_write(ohci, OHCI1394_GUIDHi, (u32)(guid >> 32));
++		reg_write(ohci, OHCI1394_GUIDLo, (u32)guid);
++		if (reg_read(ohci, OHCI1394_GUIDHi) != (u32)(guid >> 32) ||
++		    reg_read(ohci, OHCI1394_GUIDLo) != (u32)guid) {
++			ohci_err(ohci, "provisioned GUID did not read back; refusing inconsistent ROM\n");
++			err = -EIO;
++			goto fail_contexts;
++		}
++		ohci_notice(ohci, "using provisioned local GUID %016llx for EEPROM-less VT6315\n",
++			    (unsigned long long)guid);
++	}
++
+ 
+ 	if (!(ohci->quirks & QUIRK_NO_MSI))
+ 		pci_enable_msi(dev);

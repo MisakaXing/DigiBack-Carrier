@@ -1,0 +1,28 @@
+[Unit]
+Description=Phase One continuous FireWire receiver and Qt viewer
+After=systemd-udev-settle.service local-fs.target
+Wants=systemd-udev-settle.service
+ConditionPathExists=/root/phaseone-arm-20261024/bin/phaseone
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/phaseone-arm-20261024
+Environment=PHASEONE_RECOVER_STALE=1
+Environment=PHASEONE_CLI=/root/phaseone-arm-20261024/bin/phaseone
+Environment=QT_QPA_PLATFORM=eglfs
+Environment=QT_QPA_EGLFS_INTEGRATION=eglfs_kms
+Environment=QT_QPA_EGLFS_KMS_CONFIG=/root/phaseone-arm-20261024/eglfs.json
+Environment=XDG_RUNTIME_DIR=/run/user/0
+Environment=PHASEONE_SETTINGS_FILE=/root/phaseone-arm-20261024/wb-settings.ini
+ExecStartPre=/usr/bin/mkdir -p /run/user/0
+ExecStart=/root/phaseone-arm-20261024/current/tools/start-arm-viewer.sh --capture-iso 50 --capture-snapshot /root/phaseone-arm-20261024/evidence/wb-presets/live.png
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=20
+StandardOutput=append:/root/phaseone-arm-20261024/evidence/continuous/service.stdout
+StandardError=append:/root/phaseone-arm-20261024/evidence/continuous/service.stderr
+
+[Install]
+WantedBy=multi-user.target

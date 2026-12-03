@@ -1,0 +1,15 @@
+[Unit]
+Description=DigiBack Carrier HDMI hotplug
+After=phaseone-ts1f.service
+PartOf=phaseone-ts1f.service
+
+[Service]
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/var/run/lightdm/root/:0
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -B /userdata/phaseone/app/current/share/tools/display-control.py hdmi-watch
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=phaseone-ts1f.service

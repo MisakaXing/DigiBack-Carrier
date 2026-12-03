@@ -1,0 +1,10 @@
+[Unit]
+Description=Recover an interrupted camera application update
+After=local-fs.target
+Before=phaseone-ts1f.service
+RequiresMountsFor=/userdata/phaseone/app
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/phaseone/phaseone_update.py --root /userdata/phaseone/app --board ts1f-r414 --arch aarch64 recover --before-app-start
+RemainAfterExit=yes

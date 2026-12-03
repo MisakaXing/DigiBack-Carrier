@@ -1,0 +1,13 @@
+[Unit]
+Description=Recover and mount the isolated camera photo volume
+After=local-fs.target usb-gadget.service
+Requires=phaseone-update-recover.service
+After=phaseone-update-recover.service
+Before=phaseone-ts1f.service
+RequiresMountsFor=/userdata/phaseone
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -ec 'helper=/userdata/phaseone/app/current/share/tools/photo_storage.py; test -f "$$helper" || helper=/usr/local/lib/phaseone/photo_storage.py; exec /usr/bin/python3 -B "$$helper" recover'
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

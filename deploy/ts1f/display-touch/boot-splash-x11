@@ -1,0 +1,22 @@
+#!/bin/sh
+# LightDM runs this before mapping the greeter. Keep its startup fail-open.
+run=/run/phaseone-boot-splash
+mkdir -p "$run" || exit 0
+test ! -e "$run/home-ready" || exit 0
+if [ "${1:-}" = --wait ]; then
+    for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        test ! -e "$run/x11-ready" || break
+        sleep .15
+    done
+    exit 0
+fi
+test "${DISPLAY:-}" = :0 || exit 0
+export PYTHONDONTWRITEBYTECODE=1
+python3 /userdata/phaseone/ts1f-display-config.py > "$run/display-config.log" 2>&1 || exit 0
+xrandr --current | grep -q '^DSI-.* connected primary 1920x1080+0+0' || exit 0
+/usr/local/lib/phaseone/boot-splash --x11 /dev/dri/card0 /usr/local/share/phaseone/boot-splash.jpg > "$run/x11.log" 2>&1 </dev/null &
+for n in 1 2 3 4 5 6 7 8 9 10; do
+    test ! -e "$run/x11-ready" || break
+    sleep .1
+done
+exit 0

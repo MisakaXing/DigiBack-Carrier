@@ -1,0 +1,14 @@
+[Unit]
+Description=DigiBack Carrier early Linux startup beep
+DefaultDependencies=no
+Before=sysinit.target phaseone-boot-splash.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/lib/phaseone/photo_beep.py bootSound /root/.config/PhaseOne/TouchShell.conf
+RemainAfterExit=yes
+TimeoutStartSec=3
+
+[Install]
+WantedBy=sysinit.target

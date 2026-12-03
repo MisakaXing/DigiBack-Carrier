@@ -1,0 +1,8 @@
+[Unit]
+Description=Restore next-boot display configuration after a one-shot trial
+After=local-fs.target
+ConditionPathExists=/userdata/phaseone/diagnostics/display-hs-trial.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /userdata/phaseone/ts1f-display-trial-restore.py

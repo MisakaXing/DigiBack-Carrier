@@ -1,0 +1,12 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    fragment@0 {
+        target-path = "/i2c@fdd40000/hym8563@51";
+
+        __overlay__ {
+            status = "disabled";
+        };
+    };
+};

@@ -1,0 +1,63 @@
+--- a/common/autoboot.c
++++ b/common/autoboot.c
+@@ -14,6 +14,10 @@
+ #include <menu.h>
+ #include <post.h>
+ #include <u-boot/sha256.h>
++#if defined(CONFIG_DM_GPIO) && defined(CONFIG_OF_CONTROL)
++#include <asm/gpio.h>
++#include <dm/ofnode.h>
++#endif
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+@@ -347,16 +351,49 @@
+  */
+ __weak void autoboot_command_fail_handle(void) {}
+ 
++#if defined(CONFIG_DM_GPIO) && defined(CONFIG_OF_CONTROL)
++/* Only boards with the explicit R414 node opt in. */
++static void r414_boot_beep(unsigned int usec)
++{
++	ofnode node = ofnode_path("/r414-boot-buzzer");
++	struct gpio_desc buzzer;
++	int ret;
++
++	if (!ofnode_valid(node))
++		return;
++
++	ret = gpio_request_by_name_nodev(node, "gpios", 0, &buzzer, GPIOD_IS_OUT);
++	if (ret) {
++		printf("R414 boot buzzer unavailable (%d)\n", ret);
++		return;
++	}
++	ret = dm_gpio_set_value(&buzzer, 1);
++	if (!ret)
++		udelay(usec);
++	if (dm_gpio_set_value(&buzzer, 0) || ret)
++		puts("R414 boot buzzer GPIO error\n");
++	dm_gpio_free(NULL, &buzzer);
++}
++#else
++static inline void r414_boot_beep(unsigned int usec) {}
++#endif
++
+ void autoboot_command(const char *s)
+ {
+ 	debug("### main_loop: bootcmd=\"%s\"\n", s ? s : "<UNDEFINED>");
+ 
++	if (stored_bootdelay != -1) {
++		r414_boot_beep(120000);
++		if (!s)
++			r414_boot_beep(1500000);
++	}
+ 	if (stored_bootdelay != -1 && s && !abortboot(stored_bootdelay)) {
+ #if defined(CONFIG_AUTOBOOT_KEYED) && !defined(CONFIG_AUTOBOOT_KEYED_CTRLC)
+ 		int prev = disable_ctrlc(1);	/* disable Control C checking */
+ #endif
+ 
+ 		run_command_list(s, -1, 0);
++		r414_boot_beep(1500000);
+ 		autoboot_command_fail_handle();
+ 
+ #if defined(CONFIG_AUTOBOOT_KEYED) && !defined(CONFIG_AUTOBOOT_KEYED_CTRLC)

@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# cc-rs adds Rust's target spelling, while Zig expects its own target tuple.
+# Rebuild argv safely without eval; the Python wrapper preserves every argument.
+exec python3 "$project_dir/tools/zigcc_aarch64.py" "$@"

@@ -1,0 +1,17 @@
+[Unit]
+Description=Bounded TS1F panel lifecycle diagnostic recording
+After=local-fs.target
+Before=display-manager.service phaseone-ts1f.service
+RequiresMountsFor=/userdata/phaseone
+ConditionPathExists=/userdata/phaseone/diagnostics/display-observer.enabled
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/python3 /userdata/phaseone/ts1f-display-observer.py --duration 900
+TimeoutStartSec=15
+TimeoutStopSec=10
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

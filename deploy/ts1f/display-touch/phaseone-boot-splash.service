@@ -1,0 +1,16 @@
+[Unit]
+Description=DigiBack Carrier MIPI start screen
+DefaultDependencies=no
+After=systemd-udev-trigger.service
+Before=lightdm.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=notify
+RuntimeDirectory=phaseone-boot-splash
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=12
+ExecStart=/usr/local/lib/phaseone/boot-splash --drm /dev/dri/card0 /usr/local/share/phaseone/boot-splash.jpg
+
+[Install]
+WantedBy=sysinit.target

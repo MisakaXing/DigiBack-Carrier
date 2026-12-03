@@ -1,0 +1,12 @@
+[Unit]
+Description=Save Wi-Fi network time to the DigiBack Carrier RTC
+Wants=ntpsec.service
+After=NetworkManager.service ntpsec.service phaseone-update-recover.service
+RequiresMountsFor=/userdata/phaseone
+ConditionPathExists=/userdata/phaseone/app/current/share/tools/wifi-time-sync.py
+
+[Service]
+Type=oneshot
+Environment=LC_ALL=C
+ExecStart=/usr/bin/python3 -B /userdata/phaseone/app/current/share/tools/wifi-time-sync.py
+TimeoutStartSec=3min 20s

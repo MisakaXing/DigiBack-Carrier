@@ -1,0 +1,22 @@
+<RCC><qresource prefix="/c1">
+<file alias="h25-CC001454-defects.json">../profiles/h25-CC001454-defects.json</file>
+<file alias="H25-profile.json">../profiles/H25.json</file>
+<file alias="lightphase-auto.json">c1-resources/lightphase-auto.json</file>
+<file alias="PhaseOneLightPhase-Product Tungsten.icm">c1-resources/PhaseOneLightPhase-Product Tungsten.icm</file>
+<file alias="PhaseOneLightPhase-Product Flash.icm">c1-resources/PhaseOneLightPhase-Product Flash.icm</file>
+<file alias="PhaseOneLightPhase-Outdoor Daylight.icm">c1-resources/PhaseOneLightPhase-Outdoor Daylight.icm</file>
+<file alias="PhaseOneLightPhase-Portrait Natural.icm">c1-resources/PhaseOneLightPhase-Portrait Natural.icm</file>
+<file alias="sRGB Color Space Profile.icm">c1-resources/sRGB Color Space Profile.icm</file>
+<file alias="PhaseOneH25-Generic - Easy Gray.icm">../profiles/h25-icc/PhaseOneH25-Generic - Easy Gray.icm</file>
+<file alias="PhaseOneH25-Generic.icm">../profiles/h25-icc/PhaseOneH25-Generic.icm</file>
+<file alias="PhaseOneH25-Outdoor Daylight.icm">../profiles/h25-icc/PhaseOneH25-Outdoor Daylight.icm</file>
+<file alias="PhaseOneH25-Portrait Natural.icm">../profiles/h25-icc/PhaseOneH25-Portrait Natural.icm</file>
+<file alias="PhaseOneH25-Product Flash.icm">../profiles/h25-icc/PhaseOneH25-Product Flash.icm</file>
+<file alias="PhaseOneH25-Product Tungsten.icm">../profiles/h25-icc/PhaseOneH25-Product Tungsten.icm</file>
+<file alias="PhaseOneP25-Generic.icm">../profiles/capture-one-db/icc/PhaseOneP25-Generic.icm</file>
+<file alias="PhaseOneP25-Generic - Easy Gray.icm">../profiles/capture-one-db/icc/PhaseOneP25-Generic - Easy Gray.icm</file>
+<file alias="PhaseOneP25-Outdoor Daylight.icm">../profiles/capture-one-db/icc/PhaseOneP25-Outdoor Daylight.icm</file>
+<file alias="PhaseOneP25-Portrait Natural.icm">../profiles/capture-one-db/icc/PhaseOneP25-Portrait Natural.icm</file>
+<file alias="PhaseOneP25-Product Flash.icm">../profiles/capture-one-db/icc/PhaseOneP25-Product Flash.icm</file>
+<file alias="PhaseOneP25-Product Tungsten.icm">../profiles/capture-one-db/icc/PhaseOneP25-Product Tungsten.icm</file>
+</qresource></RCC>
