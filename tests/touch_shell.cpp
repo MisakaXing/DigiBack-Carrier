@@ -1454,6 +1454,12 @@ if override.is_file():
     print(override.read_text())
     sys.exit(0)
 connected = not Path(__file__).with_name("battery-unplugged").exists()
+if sys.argv[1:2] == ["--factory-reset-device-power"]:
+    if Path(__file__).with_name("deny-device-power-reset").exists():
+        print(json.dumps({"error":"fixture: reset refused"}));sys.exit(1)
+    Path(__file__).with_name("device-power-reset").touch()
+    print(json.dumps({"reset":True}))
+    sys.exit(0)
 if sys.argv[1:2] == ["--calibrate-voltage"]:
     if connected:
         print(json.dumps({"error": "请拔掉充电器后再校准"}))
@@ -1783,6 +1789,39 @@ if(batteryRuntimeTest){
     checkEventually([&]{return labelIs("估算中");},"charging clears a previous discharge estimate");
     delete root;
     return 0;
+}
+if(qEnvironmentVariableIsSet("PHASEONE_FACTORY_POWER_RESET_TEST")){
+    const auto visibleButton=[](QWidget *w,const QString &name)->QAbstractButton*{
+        if(w)for(auto *b:w->findChildren<QAbstractButton*>())
+            if(b->isVisible()&&(b->text()==name||b->accessibleName()==name))return b;
+        throw std::runtime_error(("factory reset: missing "+name).toStdString());
+    };
+    const auto answer=[&](const QString &name){visibleButton(QApplication::activeModalWidget(),name)->click();};
+    const auto mark=[]{
+        auto *w=QApplication::activeModalWidget();auto *m=w?w->findChild<QWidget*>("operationMark"):nullptr;
+        return m?m->property("operationState").toInt():0;
+    };
+    for(auto *sc:root->findChildren<QShortcut*>())if(sc->key()==QKeySequence("Ctrl+Down"))
+        QMetaObject::invokeMethod(sc,"activated");
+    checkEventually([&]{return root->property("currentPage")=="settings";},"open settings to reset");
+    wait(400);visibleButton(root,"系统")->click();wait(300);
+    auto *reset=visibleButton(root,"恢复出厂设置");
+    prefs.setValue("readySound",true);prefs.sync();
+    const auto marker=photos.filePath("device-power-reset");
+    reset->click();answer("取消");wait(70);
+    check(!QFileInfo::exists(marker)&&resetCalls==0&&prefs.value("readySound").toBool(),"cancel keeps calibration and preferences");
+    const auto deny=photos.filePath("deny-device-power-reset");writeTemperatureFile(deny,{});
+    reset->click();answer("恢复设置");
+    checkEventually([&]{return mark()==3;},"helper failure shows reset failure");
+    check(!QFileInfo::exists(marker)&&resetCalls==0&&restartCalls==0&&prefs.value("readySound").toBool(),"failed calibration reset preserves preferences and does not restart");
+    answer("完成");check(QFile::remove(deny),"remove reset failure fixture");
+    reset->click();answer("恢复设置");
+    checkEventually([&]{return mark()==2;},"successful calibration reset reports success");
+    prefs.sync();
+    check(QFileInfo::exists(marker)&&resetCalls==1&&restartCalls==0&&!prefs.contains("readySound")&&
+        QFileInfo::exists(photoStem+".jpg"),"success retains photo, calls power service, clears preference");
+    answer("完成");check(restartCalls==1,"restart only on acknowledgement");
+    delete root;return 0;
 }
 if(qEnvironmentVariableIsSet("PHASEONE_BATTERY_COMPLETE_UI_TEST")){
     QPushButton *capsule=nullptr;
@@ -3255,7 +3294,7 @@ if(!hasSettingsText("恢复出厂设置"))settingButton("‹ 返回系统")->cli
 listening=false;workersIdle=true;publishing=false;
 auto *reset=settingButton("恢复出厂设置");
 reset->click();answerDialog("取消");
-check(resetCalls==0&&prefs.value("readySound").toBool(),"cancel preserves user settings");
+check(resetCalls==0&&prefs.value("readySound").toBool()&&!QFileInfo::exists(photos.path()+"/device-power-reset"),"cancel preserves user settings");
 reset->click();answerDialog("恢复设置");
 checkEventually([&]{
     if(markState()==3){

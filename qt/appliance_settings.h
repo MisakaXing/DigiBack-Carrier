@@ -1177,7 +1177,7 @@ public:
     StorageAction storageAction;
     std::function<bool()> acquireUpdate;
     std::function<void()> releaseUpdate;
-    std::function<QString()> resetPreferences;
+    std::function<QString()> resetReadiness,resetPreferences;
     std::function<void()> restartApplication;
     std::function<void(QWidget *)> foregroundChanged;
 
@@ -1597,14 +1597,28 @@ public:
         list->addWidget(section("重置",{reset}));
         connect(reset,&QPushButton::clicked,this,[this]{
             auto *dialog=new OperationDialog(owner,"恢复出厂设置",
-                "将重置拍摄、显示、声音和存储偏好。照片、机内校准和已保存的网络会保留。",
+                "将重置拍摄、显示、声音、存储偏好和电池电压校准（恢复 1×）。照片、相机校准和已保存的网络会保留。",
                 "恢复设置",[this](OperationDialog *dialog){
                     dialog->loading("正在恢复默认设置…");
-                    QTimer::singleShot(270,dialog,[this,dialog]{
-                        const auto error=resetPreferences?resetPreferences():QString("重置服务暂不可用");
-                        dialog->finish(error.isEmpty(),error.isEmpty()?"设置已恢复，点按完成后重新启动应用。":error);
-                        if(error.isEmpty()&&restartApplication)connect(dialog,&QDialog::finished,this,restartApplication);
+                    const auto blocked=resetReadiness?resetReadiness():QString("重置服务暂不可用");
+                    if(!blocked.isEmpty()){dialog->finish(false,blocked);return;}
+                    auto *proc=new QProcess(dialog);
+                    connect(proc,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),dialog,
+                            [this,proc,dialog](int code,QProcess::ExitStatus status){
+                        const auto obj=QJsonDocument::fromJson(proc->readAllStandardOutput()).object();
+                        if(status!=QProcess::NormalExit||code!=0||!obj.value("reset").toBool()){
+                            dialog->finish(false,obj.value("error").toString("无法重建电池电源配置；未重置其他偏好。"));return;
+                        }
+                        const auto err=resetPreferences?resetPreferences():QString("重置服务暂不可用");
+                        dialog->finish(err.isEmpty(),err.isEmpty()?"设置已恢复，点按完成后重新启动应用。":
+                            QString("电池配置已重置；其他设置未全部完成：")+err);
+                        if(err.isEmpty()&&restartApplication)connect(dialog,&QDialog::finished,this,restartApplication);
                     });
+                    connect(proc,&QProcess::errorOccurred,dialog,[dialog](QProcess::ProcessError error){
+                        if(error==QProcess::FailedToStart)dialog->finish(false,"无法启动电池配置服务。");
+                    });
+                    proc->start("python3",{qEnvironmentVariable("PHASEONE_BATTERY_HELPER",
+                        QCoreApplication::applicationDirPath()+"/../share/tools/battery_adc.py"),"--factory-reset-device-power"});
                 });
             dialog->open();
         });

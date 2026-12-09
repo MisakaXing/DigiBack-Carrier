@@ -21,6 +21,8 @@ CHARGER_INPUT_MASK = 0x07  # REG1B reports VAC2, VAC1 and VBUS presence.
 UNPLUGGED_DISCHARGE_THRESHOLD_MA = -150
 CHARGE_PROFILE = Path("/etc/phaseone/bq25792-charge.json")
 CHIP_ID = Path("/sys/module/rockchip_cpuinfo/parameters/id")
+DEVICE_POWER_CONFIG = Path("/etc/phaseone/device-power.json")
+# Legacy paths are never used by normal calibration or charger reads.
 VOLTAGE_CALIBRATION = Path("/etc/phaseone/battery-voltage-calibration.json")
 SOC_STATE = Path("/run/phaseone-battery-soc.json")
 ADC_STATE = Path("/run/phaseone-battery-adc.json")
@@ -296,6 +298,7 @@ def maintain_charger_configuration():
 
 
 def configure():
+    ensure_device_power_config()
     check_chip()
     enable_discharge_measurement()
     target = maintain_charger_configuration()
@@ -369,8 +372,8 @@ def calibration_identity():
     return serial[-10:], hashlib.sha256(chip.encode("ascii")).hexdigest()
 
 
-def _read_calibration():
-    fd = os.open(VOLTAGE_CALIBRATION, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def _read_local_file(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         st = os.fstat(stream.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o022 or st.st_uid != os.geteuid():
@@ -381,18 +384,49 @@ def _read_calibration():
     return data
 
 
-def load_voltage_calibration_pair():
-    """Return a validated (physical mV, ADC mV) pair only for this board."""
+def _parse_record(data):
+    def unique(entries):
+        result = {}
+        for key, value in entries:
+            if key in result:
+                raise ValueError("设备电源配置出现重复字段")
+            result[key] = value
+        return result
+    obj = json.loads(data, object_pairs_hook=unique)
+    if not isinstance(obj, dict):
+        raise ValueError("设备电源配置格式无效")
+    return obj
+
+
+def _default_record(identity):
+    return {"schema": 2, "device_serial": identity[0], "chip_id_sha256": identity[1],
+            "measurement": None, "charge_profile": None}
+
+
+def _matched_record():
+    identity = calibration_identity()
+    if not identity:
+        raise ValueError("无法读取本机身份")
+    profile = _parse_record(_read_local_file(DEVICE_POWER_CONFIG))
+    if (type(profile.get("schema")) is not int or profile["schema"] != 2
+            or (profile.get("device_serial"), profile.get("chip_id_sha256")) != identity):
+        raise ValueError("设备电源配置身份不匹配")
+    return profile
+
+
+def load_device_charge_profile():
     try:
-        identity = calibration_identity()
-        if not identity:
-            return None
-        profile = json.loads(_read_calibration())
-        if (type(profile["schema"]) is not int or profile["schema"] != 2
-                or (profile["device_serial"], profile["chip_id_sha256"]) != identity):
-            return None
-        measurement = profile["measurement"]
-        pair = measurement["reference_millivolts"], measurement["adc_millivolts"]
+        profile = _matched_record()["charge_profile"]
+        return profile if isinstance(profile, dict) else None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def load_voltage_calibration_pair():
+    """Validated (physical mV, ADC mV); no measurement means unity, never trim."""
+    try:
+        m = _matched_record()["measurement"]
+        pair = m["reference_millivolts"], m["adc_millivolts"]
         calibration_factor(*pair)
         return pair
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
@@ -404,11 +438,16 @@ def load_voltage_calibration():
     return calibration_factor(*pair) if pair else 1.0
 
 
-def _save_calibration(reference, raw, identity, before_replace):
-    factor = calibration_factor(reference, raw)
-    profile = {"schema": 2, "device_serial": identity[0], "chip_id_sha256": identity[1],
-               "measurement": {"reference_millivolts": reference, "adc_millivolts": raw}}
-    with tempfile.NamedTemporaryFile(mode="w", dir=VOLTAGE_CALIBRATION.parent, delete=False) as stream:
+def _sync_config_dir():
+    parent = os.open(DEVICE_POWER_CONFIG.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+
+
+def _write_record(profile, *, replace=False, before_replace=lambda: None):
+    with tempfile.NamedTemporaryFile(mode="w", dir=DEVICE_POWER_CONFIG.parent, delete=False) as stream:
         temporary = Path(stream.name)
         try:
             json.dump(profile, stream)
@@ -416,34 +455,102 @@ def _save_calibration(reference, raw, identity, before_replace):
             stream.flush()
             os.fsync(stream.fileno())
             before_replace()
-            os.replace(temporary, VOLTAGE_CALIBRATION)
-            parent = os.open(VOLTAGE_CALIBRATION.parent, os.O_DIRECTORY | os.O_RDONLY)
-            try:
-                os.fsync(parent)
-            finally:
-                os.close(parent)
+            if replace:
+                os.replace(temporary, DEVICE_POWER_CONFIG)
+            else:
+                # Atomic no-replace: no boot or migration can overwrite an
+                # existing file (including a damaged, foreign or newer one).
+                os.link(temporary, DEVICE_POWER_CONFIG)
+            _sync_config_dir()
         finally:
             temporary.unlink(missing_ok=True)
-    return dict(profile, reference_millivolts=reference, adc_millivolts=raw, voltage_calibration_factor=factor)
 
 
-def bind_legacy_calibration(expected_serial, expected_chip_sha256, expected_file_sha256):
-    # Explicit maintenance command under the same lock as Qt calibration.
-    # Never auto-claim unsigned data from another machine or a copied image.
+def ensure_device_power_config():
+    """Initialize only completely fresh hosts, never repair/claim existing files."""
+    if any(os.path.lexists(p) for p in (DEVICE_POWER_CONFIG, VOLTAGE_CALIBRATION, CHARGE_PROFILE)):
+        return
     identity = calibration_identity()
-    if not identity or identity != (expected_serial, expected_chip_sha256):
+    if identity:
+        DEVICE_POWER_CONFIG.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+        try:
+            _write_record(_default_record(identity))
+        except FileExistsError:
+            pass
+
+
+def _legacy_bytes(path, expected_sha256):
+    if expected_sha256 == "-":
+        if os.path.lexists(path):
+            raise ValueError("旧文件仍存在，不能按缺失迁移")
+        return None
+    data = _read_local_file(path)
+    if hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise ValueError("原配置文件与迁移记录不匹配")
+    return data
+
+
+def migrate_device_power(serial, chip_hash, calibration_digest, charge_digest):
+    # CLI holds the same flock as measurement and recalibration.
+    identity = calibration_identity()
+    if not identity or identity != (serial, chip_hash):
         raise ValueError("本机身份与迁移记录不匹配")
-    def verify_source():
-        data = _read_calibration()
-        if hashlib.sha256(data).hexdigest() != expected_file_sha256:
-            raise ValueError("原校准文件与迁移记录不匹配")
-        return data
-    data = verify_source()
-    record = json.loads(data)
-    if not isinstance(record, dict) or set(record) != {"reference_millivolts", "adc_millivolts"}:
-        raise ValueError("不是未绑定的旧版校准文件")
-    return _save_calibration(record["reference_millivolts"], record["adc_millivolts"],
-                             identity, verify_source)
+    def originals():
+        return (_legacy_bytes(VOLTAGE_CALIBRATION, calibration_digest),
+                _legacy_bytes(CHARGE_PROFILE, charge_digest))
+    measure_data, charge_data = originals()
+    if measure_data is charge_data is None:
+        raise ValueError("无旧配置可迁移")
+    host = _default_record(identity)
+    if measure_data is not None:
+        m = _parse_record(measure_data)
+        if set(m) != {"reference_millivolts", "adc_millivolts"}:
+            raise ValueError("不是未绑定的旧版校准文件")
+        calibration_factor(m["reference_millivolts"], m["adc_millivolts"])
+        host["measurement"] = m
+    if charge_data is not None:
+        c = _parse_record(charge_data)
+        # Old format contained no commissioning evidence. Never manufacture
+        # meter evidence or pack approval from the old numeric maximum.
+        if set(c) != {"target_millivolts","pack_max_millivolts"}:
+            raise ValueError("不是可迁移的旧版充电配置")
+        target, maximum = c["target_millivolts"], c["pack_max_millivolts"]
+        if (type(target) is not int or type(maximum) is not int or
+                not 3000 <= target <= maximum <= 18800 or target % VREG_STEP_MV):
+            raise ValueError("旧版充电参数无效")
+        host["charge_profile"] = c
+    _write_record(host, before_replace=originals)
+    return host
+
+
+def reset_device_power_config():
+    identity = calibration_identity()
+    if not identity:
+        raise ValueError("无法核实本机身份，未重置电池校准")
+    host = _default_record(identity)
+    # Do not erase an unreadable/foreign profile that may explain a different
+    # live VREG. A known-null fresh record and a corrupt file are not equivalent.
+    if os.path.lexists(DEVICE_POWER_CONFIG):
+        record = _matched_record()
+        if "charge_profile" not in record or (record["charge_profile"] is not None
+                                              and not isinstance(record["charge_profile"], dict)):
+            raise ValueError("设备充电配置损坏，未执行出厂重置")
+        current = record["charge_profile"]
+    else:
+        current = None
+    if current is not None:
+        host["charge_profile"] = reset_safe_charge_profile(current)
+    DEVICE_POWER_CONFIG.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    # Only explicit factory reset retires pre-binding data. Do not let either
+    # an old-firmware rollback or a later migration resurrect discarded values.
+    VOLTAGE_CALIBRATION.unlink(missing_ok=True)
+    CHARGE_PROFILE.unlink(missing_ok=True)
+    _sync_config_dir()
+    _write_record(host, replace=True)
+    # The old integrator remembers an old calibrated voltage / completed state.
+    # The next normal sample (not this reset) establishes a fresh estimate.
+    SOC_STATE.unlink(missing_ok=True)
+    return {"reset": True, "voltage_calibration_factor": 1.0}
 
 
 def require_battery_power():
@@ -459,10 +566,14 @@ def calibrate_voltage(reference):
     if disabled & 0x10:
         transfer("w2@0x6b", "0x2f", hex(disabled & ~0x10))
     raw = battery_voltage(fresh=True)
-    identity = calibration_identity()
-    if not identity:
-        raise RuntimeError("无法核实本机序列号；未保存校准")
-    return _save_calibration(reference, raw, identity, require_battery_power)
+    factor = calibration_factor(reference, raw)
+    # Never accidentally bind old or foreign data during a manual Qt write.
+    ensure_device_power_config()
+    record = _matched_record()
+    record["measurement"] = {"reference_millivolts": reference, "adc_millivolts": raw}
+    _write_record(record, replace=True, before_replace=require_battery_power)
+    return dict(record["measurement"], device_serial=record["device_serial"],
+                voltage_calibration_factor=factor)
 
 
 def battery_measurements(present, *, fresh=False):
@@ -706,6 +817,8 @@ def charge_state(present, phase, battery_milliamps, complete=False):
 
 
 def sample(*, startup=False):
+    if startup:
+        ensure_device_power_config()
     check_chip()
     status, stage = read_charger(0x1b, 2)
     present = bool(status & CHARGER_INPUT_MASK)
@@ -738,14 +851,27 @@ def sample(*, startup=False):
 if __name__ == "__main__":
     try:
         with open("/run/phaseone-battery-adc.lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
             args = sys.argv[1:]
+            if args == ["--factory-reset-device-power"]:
+                deadline = time.monotonic() + 8
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("电池服务正忙；未执行出厂重置")
+                        time.sleep(0.10)
+            else:
+                fcntl.flock(lock, fcntl.LOCK_EX)
             if args == ["--configure"]:
                 print(json.dumps(configure()))
             elif args == ["--startup"]:
                 print(json.dumps(sample(startup=True), ensure_ascii=False))
-            elif len(args) == 4 and args[0] == "--bind-legacy-calibration":
-                print(json.dumps(bind_legacy_calibration(*args[1:]), ensure_ascii=False))
+            elif len(args) == 5 and args[0] == "--migrate-device-power":
+                print(json.dumps(migrate_device_power(*args[1:]), ensure_ascii=False))
+            elif args == ["--factory-reset-device-power"]:
+                print(json.dumps(reset_device_power_config(), ensure_ascii=False))
             elif len(args) == 2 and args[0] == "--calibrate-voltage":
                 print(json.dumps(calibrate_voltage(int(args[1])), ensure_ascii=False))
             elif args:

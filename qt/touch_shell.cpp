@@ -2247,11 +2247,15 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             brightnessCadence.start();
         }
     }
-    QString resetPreferences(){
+    QString resetReadiness(){
         if(exporting||exportPending||(storageBusy&&storageCommand!="status")||turning||awaitingOff||
            state()["listening"].toBool()||(c.workersIdle&&!c.workersIdle()))
             return "请先结束拍摄和 USB 导出，再恢复设置。";
         if(!c.resetViewerPreferences||!c.restartViewer)return "此环境不支持重新启动应用。";
+        return {};
+    }
+    QString resetPreferences(){
+        const auto blocked=resetReadiness();if(!blocked.isEmpty())return blocked;
         if(!c.resetViewerPreferences())return "无法写入拍摄偏好。";
         prefs.clear();
         prefs.setValue("applyFactoryBrightness",true);
@@ -4021,6 +4025,7 @@ public:
             updateRequested=true;updateCaptureBlock();return true;
         };
         advanced->releaseUpdate=[this]{updateRequested=false;updateCaptureBlock();};
+        advanced->resetReadiness=[this]{return resetReadiness();};
         advanced->resetPreferences=[this]{return resetPreferences();};
         advanced->restartApplication=c.restartViewer;
         buildSettings(sb);

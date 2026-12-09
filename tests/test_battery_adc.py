@@ -24,7 +24,13 @@ class BatteryTelemetryTest(unittest.TestCase):
         self.addCleanup(replacement.stop)
         self.soc = self.profile.with_name("soc.json")
         self.adc_state = self.profile.with_name("adc.json")
-        replacement = patch.object(adc, "VOLTAGE_CALIBRATION", self.profile)
+        self.old_profile = self.profile.with_name("old-cal.json")
+        self.old_charge = self.profile.with_name("old-charge.json")
+        for key,value in (("VOLTAGE_CALIBRATION",self.old_profile),("CHARGE_PROFILE",self.old_charge)):
+            replacement=patch.object(adc,key,value)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+        replacement = patch.object(adc, "DEVICE_POWER_CONFIG", self.profile)
         replacement.start()
         self.addCleanup(replacement.stop)
         replacement = patch.object(adc, "SOC_STATE", self.soc)
@@ -355,7 +361,7 @@ class BatteryTelemetryTest(unittest.TestCase):
         self.assertEqual(percent, 100)
 
     def test_calibration_uses_raw_high_resolution_reading_and_persists_once(self):
-        self.profile.write_text('{"reference_millivolts":12558,"adc_millivolts":12558}')
+        adc.ensure_device_power_config()
         with patch.object(adc, "check_chip"), patch.object(adc, "read", return_value=0), \
                 patch.object(adc, "battery_voltage", return_value=12558) as measure:
             result = adc.calibrate_voltage(12470)
@@ -402,15 +408,15 @@ class BatteryTelemetryTest(unittest.TestCase):
 
     def test_explicit_migration_preserves_exact_pair_and_rejects_rebinding(self):
         legacy = b'{"adc_millivolts": 12201,"reference_millivolts": 12100}\n'
-        self.profile.write_bytes(legacy)
+        self.old_profile.write_bytes(legacy)
         digest = hashlib.sha256(legacy).hexdigest()
         serial, chip_hash = adc.calibration_identity()
         for args in [("BAD", chip_hash, digest), (serial, "0"*64, digest), (serial, chip_hash, "a"*64)]:
             with self.assertRaises(ValueError):
-                adc.bind_legacy_calibration(*args)
-            self.assertEqual(self.profile.read_bytes(), legacy)
+                adc.migrate_device_power(*args, "-")
+            self.assertEqual(self.old_profile.read_bytes(), legacy)
         with patch.object(adc, "transfer", side_effect=AssertionError("migration must not access I2C")):
-            result = adc.bind_legacy_calibration(serial, chip_hash, digest)
+            result = adc.migrate_device_power(serial, chip_hash, digest, "-")["measurement"]
         self.assertEqual((result["reference_millivolts"], result["adc_millivolts"]), (12100, 12201))
         self.assertEqual(adc.load_voltage_calibration_pair(), (12100,12201))
         # Hazard on rollback: pre-binding readers use top-level pair keys without
@@ -418,9 +424,85 @@ class BatteryTelemetryTest(unittest.TestCase):
         migrated = self.profile.read_bytes()
         self.assertNotIn("reference_millivolts", json.loads(migrated))
         self.assertNotIn("adc_millivolts", json.loads(migrated))
-        with self.assertRaises(ValueError):
-            adc.bind_legacy_calibration(serial, chip_hash, hashlib.sha256(migrated).hexdigest())
+        with self.assertRaises(FileExistsError):
+            adc.migrate_device_power(serial, chip_hash, digest, "-")
         self.assertEqual(self.profile.read_bytes(), migrated)
+
+    def test_fresh_install_configure_creates_device_file_and_never_clobbers_it(self):
+        def configured():
+            with patch.object(adc, "check_chip"), patch.object(adc,"enable_discharge_measurement"), \
+                    patch.object(adc,"maintain_charger_configuration",return_value=None), \
+                    patch.object(adc,"_configure_adc_averaging",return_value=(0,False)), \
+                    patch.object(adc,"read",return_value=0):
+                adc.configure()
+        configured()
+        host=json.loads(self.profile.read_text())
+        self.assertEqual(host["device_serial"],adc.calibration_identity()[0])
+        self.assertEqual(host["measurement"],None)
+        self.assertIsNone(adc.load_device_charge_profile())
+        self.assertEqual(adc.load_voltage_calibration(),1)
+        self.assertEqual(self.profile.stat().st_mode & 0o777,0o600)
+        # Treat future/malformed configs as existing records; do not replace at boot.
+        for raw in (b'{corrupt',json.dumps(dict(host,operator_note="preserve")).encode()):
+            self.profile.write_bytes(raw)
+            configured()
+            self.assertEqual(self.profile.read_bytes(),raw)
+        self.profile.unlink()
+        self.old_charge.write_text("{}")
+        configured()
+        self.assertFalse(self.profile.exists())
+
+    def test_unified_migrates_both_files_unchanged_and_preserves_charge_on_qt_recalibration(self):
+        before = b'{"target_millivolts":12500,"pack_max_millivolts":12600}'
+        old_m = b'{"reference_millivolts":12200,"adc_millivolts":12220}'
+        self.old_charge.write_bytes(before); self.old_profile.write_bytes(old_m)
+        sha=lambda b:hashlib.sha256(b).hexdigest()
+        with self.assertRaises(ValueError):
+            adc.migrate_device_power(*adc.calibration_identity(), sha(old_m), "-")
+        self.assertFalse(self.profile.exists())
+        adc.migrate_device_power(*adc.calibration_identity(),sha(old_m),sha(before))
+        self.assertEqual(adc.load_device_charge_profile(),json.loads(before))
+        self.assertEqual(self.old_charge.read_bytes(),before)
+        self.assertEqual(self.old_profile.read_bytes(),old_m)
+        original=self.profile.read_bytes()
+        adc.ensure_device_power_config()
+        self.assertEqual(self.profile.read_bytes(),original)
+        with patch.object(adc, "check_chip"),patch.object(adc,"read",return_value=0), \
+                patch.object(adc,"battery_voltage",return_value=12490):
+            adc.calibrate_voltage(12410)
+        self.assertEqual(adc.load_device_charge_profile(),json.loads(before))
+        self.assertEqual(adc.load_voltage_calibration_pair(),(12410,12490))
+
+    def test_factory_reset_regenerates_config_for_current_board_clears_legacy_and_soc_only(self):
+        adc.ensure_device_power_config()
+        cfg=json.loads(self.profile.read_text());cfg["measurement"]={"reference_millivolts":12100,"adc_millivolts":12200}
+        cfg["charge_profile"]={"target_millivolts":12300,"pack_max_millivolts":12600}
+        self.profile.write_text(json.dumps(cfg))
+        self.old_charge.write_text("{}");self.old_profile.write_text("{}");self.soc.write_text("{}")
+        photo=self.profile.with_name("photo.IIQ");photo.write_bytes(b"photo")
+        baseline=self.profile.read_bytes()
+        with patch.object(adc,"reset_safe_charge_profile",create=True,side_effect=RuntimeError("bad readback")):
+            with self.assertRaises(RuntimeError):
+                adc.reset_device_power_config()
+        self.assertEqual(self.profile.read_bytes(),baseline)
+        self.assertTrue(self.old_charge.exists() and self.old_profile.exists() and self.soc.exists())
+        with patch.object(adc,"reset_safe_charge_profile",create=True,return_value=None) as reset:
+            result=adc.reset_device_power_config()
+            reset.assert_called_once_with(cfg["charge_profile"])
+        self.assertIs(result["reset"],True)
+        self.assertFalse(any(x.exists() for x in (self.old_charge,self.old_profile,self.soc)))
+        self.assertEqual(adc.load_voltage_calibration(),1.)
+        self.assertIsNone(adc.load_device_charge_profile())
+        self.assertEqual(json.loads(self.profile.read_text()),adc._default_record(adc.calibration_identity()))
+        self.assertEqual(photo.read_bytes(),b"photo")
+        reset_bytes=self.profile.read_bytes()
+        adc.ensure_device_power_config()
+        self.assertEqual(self.profile.read_bytes(),reset_bytes)
+        # Foreign or damaged unified data cannot be destructively reset on trust.
+        self.profile.write_bytes(b'{corrupt')
+        with self.assertRaises(ValueError):
+            adc.reset_device_power_config()
+        self.assertEqual(self.profile.read_bytes(),b'{corrupt')
 
     def test_update_engines_exclude_local_calibration(self):
         base = Path(adc.__file__).resolve().parents[1] / "updater"
@@ -428,13 +510,13 @@ class BatteryTelemetryTest(unittest.TestCase):
             spec = importlib.util.spec_from_file_location("test_engine", source)
             engine = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(engine)
-            for path in (str(adc.VOLTAGE_CALIBRATION), "/etc/phaseone/battery-voltage-calibration.json",
+            for path in ("/etc/phaseone/device-power.json","etc/phaseone/device-power.json",str(adc.DEVICE_POWER_CONFIG), "/etc/phaseone/battery-voltage-calibration.json",
                          "etc/phaseone/battery-voltage-calibration.json", "share/../../etc/phaseone/battery-voltage-calibration.json"):
                 with self.assertRaises(engine.UpdateError):
                     engine.relative(path)
 
     def test_calibration_blocks_any_input_and_rechecks_before_save(self):
-        self.profile.write_text('{"reference_millivolts":12470,"adc_millivolts":12558}')
+        adc.ensure_device_power_config()
         original = self.profile.read_bytes()
         with patch.object(adc, "check_chip"), patch.object(adc, "battery_voltage", return_value=12558) as measure:
             for connected in (1, 2, 4):
