@@ -133,7 +133,8 @@ class ApplianceSettings : public QObject {
     QByteArray serviceStderrLine;
     bool serviceStderrOverflow=false;
     QPointer<TouchSettings::OperationDialog> formatDialog;
-    bool updateCardReady=false;
+    bool updateCardReady=false,scanningUpdateMedia=false;
+    quint64 mediaGeneration=0,scanGeneration=0;QString sdIdentity;
     QPushButton *scanPackages=nullptr,*internalFormat=nullptr, *sdFormat=nullptr, *internalLogs=nullptr, *sdLogs=nullptr;
     QCheckBox *radio=nullptr, *hotspot=nullptr;
     QLabel *hotspotCapabilityHint=nullptr;
@@ -1173,6 +1174,7 @@ private:
         }
     }
 public:
+    QString rollbackHostEntry="/opt/phaseone/update-v2/entry.py",updateVerifyHelper,updateSystemdRunner="/usr/bin/systemd-run";
     using StorageAction=std::function<bool(QString,QString)>;
     StorageAction storageAction;
     std::function<bool()> acquireUpdate;
@@ -1511,13 +1513,16 @@ public:
         packages->hide();
         connect(packages,&QListWidget::itemClicked,this,[this](QListWidgetItem *item){
             if(acquireUpdate&&releaseUpdate){
-                auto *dialog=new SoftwareUpdateDialog(owner,item->data(Qt::UserRole).toString(),acquireUpdate,releaseUpdate);
+                auto *dialog=new SoftwareUpdateDialog(owner,item->data(Qt::UserRole).toString(),acquireUpdate,releaseUpdate,updateVerifyHelper,updateSystemdRunner);
                 dialog->open();
             }
         });
-        scanPackages=action("读取 SD 卡更新包");scanPackages->setEnabled(false);
+        scanPackages=action("查找更新包");UpdateUI::cta(scanPackages);scanPackages->setObjectName("updateScan");scanPackages->setEnabled(false);
         connect(scanPackages,&QPushButton::clicked,this,[this]{
+            if(scanningUpdateMedia)return;
+            scanGeneration=mediaGeneration;scanningUpdateMedia=true;packages->clear();packages->hide();
             const bool started=storageAction&&storageAction("update-packages",{});
+            if(!started)scanningUpdateMedia=false;
             updateFeedback->setText(started?"正在读取 SD 卡…":"存储正忙，请稍后重试");
             updatesFailure->setError({});
             updatesMark->setState(started?StatusMark::Loading:StatusMark::Failure);
@@ -1548,6 +1553,7 @@ public:
             layout->setContentsMargins(0,0,0,0);
             auto *back=action("‹ 返回系统");
             back->setFixedWidth(205);
+            if(title=="软件更新"){back->setObjectName("updateBack");back->setMinimumHeight(76);}
             auto *pageHeading=new QLabel(title);
             pageHeading->setObjectName("moduleTitle");
             auto *header=new QHBoxLayout;
@@ -1574,19 +1580,22 @@ public:
             clock->setText(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss"));
         });
         updatesFailure=new FailureDisclosure;
-        auto *updatePage=new QWidget;
+        auto *updatePage=new QWidget;updatePage->setObjectName("updateHubContents");
         auto *updateLayout=new QVBoxLayout(updatePage);
         updateLayout->setContentsMargins(0,0,0,0);updateLayout->setSpacing(12);
-        updateLayout->addWidget(scanPackages);
-        auto *scanStatus=new QHBoxLayout;
-        scanStatus->addWidget(updateFeedback,1);
+        auto *activeVersion=UpdateUI::label("正在读取…","updateActiveVersion");
+        updateLayout->setSpacing(18);
+        updateLayout->addWidget(UpdateUI::row(UpdateUI::Chip,"当前运行版本",activeVersion));
+        updateFeedback->setObjectName("updateFeedback");updateFeedback->setMinimumWidth(0);
+        updateFeedback->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        updateLayout->addWidget(UpdateUI::row(UpdateUI::SD,"从 SD 卡更新",updateFeedback,scanPackages,"updateSdSurface"));
         updatesMark=new StatusMark;
-        scanStatus->addWidget(updatesMark);
-        updateLayout->addLayout(scanStatus);
+        static_cast<QHBoxLayout*>(updateFeedback->parentWidget()->layout())->insertWidget(2,updatesMark);
         updateLayout->addWidget(updatesFailure);
         updateLayout->addWidget(packages);
         auto *rollback=new RollbackPanel([this]{return acquireUpdate&&releaseUpdate&&acquireUpdate();},
-            [this]{if(releaseUpdate)releaseUpdate();},updatePage);
+            [this]{if(releaseUpdate)releaseUpdate();},updatePage,rollbackHostEntry,
+            [activeVersion](QString value){activeVersion->setText(value.isEmpty()?QStringLiteral("无法读取"):value);});
         updateLayout->addWidget(rollback);
         addPage("软件更新",updatePage,[rollback]{rollback->refresh();});
         logFeedback=details();
@@ -1699,13 +1708,17 @@ public:
         internalLogs->setEnabled(idle&&in["ready"].toBool());
         sdLogs->setEnabled(idle&&sd["ready"].toBool());
         const bool ready=sd["ready"].toBool();
-        scanPackages->setEnabled(canScanUpdates&&ready);
-        if(ready&&!updateCardReady)updateFeedback->setText("可从 SD 卡根目录或 updates 目录读取 .bin");
+        const QString id=sd["device_id"].toString();
+        const bool changed=(ready!=updateCardReady||id!=sdIdentity);
+        if(changed){++mediaGeneration;sdIdentity=id;packages->clear();packages->hide();updatesFailure->setError({});updatesMark->setState(TouchSettings::StatusMark::Idle);}
+        scanPackages->setVisible(ready);
+        scanPackages->setEnabled(canScanUpdates&&ready&&!scanningUpdateMedia);
+        if(ready&&changed)updateFeedback->setText("从根目录或 updates 文件夹查找 .bin");
         updateCardReady=ready;
         if(!ready){
             packages->clear();packages->hide();updatesFailure->setError({});
             updatesMark->setState(TouchSettings::StatusMark::Idle);
-            updateFeedback->setText(sd["present"].toBool()?"等待 SD 卡挂载":"请插入 SD 卡");
+            updateFeedback->setText(sd["present"].toBool()?"等待 SD 卡挂载":"插入含 .bin 更新包的 SD 卡");
         }
     }
     void storageResult(const QString &command,const QJsonObject &data) {
@@ -1724,6 +1737,13 @@ public:
             logMark->setState(failed?TouchSettings::StatusMark::Failure:TouchSettings::StatusMark::Success);
         }
         if(command=="update-packages"){
+            scanningUpdateMedia=false;
+            const auto reported=data["sd"].toObject();
+            const bool changed=data.contains("sd")&&(!reported["ready"].toBool()||reported["device_id"].toString()!=sdIdentity);
+            if(!updateCardReady||scanGeneration!=mediaGeneration||changed){
+                packages->clear();packages->hide();updatesMark->setState(TouchSettings::StatusMark::Idle);
+                return;
+            }
             if(foregroundChanged)foregroundChanged(updateFeedback);
             packages->clear();
             const bool light=TouchSettings::lightTheme(owner);
@@ -1754,7 +1774,7 @@ public:
                 row->addWidget(dot);
                 auto *stack=new QVBoxLayout;
                 stack->setSpacing(2);
-                auto *heading=new QLabel(title);heading->setTextFormat(Qt::PlainText);stack->addWidget(heading);
+                auto *heading=new QLabel(title);heading->setTextFormat(Qt::PlainText);heading->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);heading->setMinimumWidth(0);heading->setToolTip(title);stack->addWidget(heading);
                 auto *caption=new QLabel(file);caption->setTextFormat(Qt::PlainText);caption->setObjectName("panelNote");
                 caption->setMinimumWidth(0);caption->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
                 stack->addWidget(caption);row->addLayout(stack,1);

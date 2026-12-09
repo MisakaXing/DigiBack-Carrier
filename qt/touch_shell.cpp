@@ -2890,6 +2890,16 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             auto *content=new QWidget;auto *v=new QVBoxLayout(content);v->setContentsMargins(10,3,20,15);v->setSpacing(22);
             auto *heading=new QLabel(title);heading->setObjectName("moduleTitle");v->addWidget(heading);
             for(auto *w:sections)v->addWidget(w);v->addStretch();
+            // The update hub already has a heading and return control. Reclaim
+            // this one row at compact heights instead of burying rollback.
+            if(title=="系统")if(auto *hub=content->findChild<QWidget*>("updateHubContents")){
+                auto *page=hub->parentWidget();
+                if(auto *stack=qobject_cast<QStackedWidget*>(page->parentWidget())){
+                    connect(stack,&QStackedWidget::currentChanged,heading,[heading,stack,page]{
+                        heading->setVisible(stack->currentWidget()!=page);
+                    });
+                }
+            }
             scroll->setWidget(content);content->setAutoFillBackground(false);pages->addWidget(scroll);
             connect(entry,&QPushButton::clicked,pages,[this,title,pages,scroll,firstWireless=(title=="无线")]() mutable {
                 advanced->selected(title);
@@ -3689,7 +3699,7 @@ protected:
         ).arg(album.muted().name(),album.panel().name(),album.ink().name(),album.border().name(),
               album.selected().name(),album.accent().name(),album.selectedPressed().name(),
               album.danger().name(),album.dangerSurface().name());
-        setStyleSheet(style+album.dialogStyle());
+        setStyleSheet(style+album.dialogStyle()+UpdateUI::style(light));
         if(opaqueSettingsPage)opaqueSettingsPage->setBackground(fullPageBackground);
         albumPhoto->applyTheme();
         gallerySource->update();
@@ -4018,6 +4028,9 @@ public:
         QWidget *sb;settingsPage=page("设置",&sb,opaqueSettingsPage);settingsPage->setProperty("role","settings");
         if(!opaqueSettingsPage)settingsPage->setAttribute(Qt::WA_StyledBackground);
         advanced=new ApplianceSettings(this,canvas,prefs);
+        if(!c.rollbackHostEntry.isEmpty())advanced->rollbackHostEntry=c.rollbackHostEntry;
+        advanced->updateVerifyHelper=c.updateVerifyHelper;
+        if(!c.updateSystemdRunner.isEmpty())advanced->updateSystemdRunner=c.updateSystemdRunner;
         advanced->foregroundChanged=[this](QWidget *widget){settingsForegroundChanged(widget);};
         advanced->storageAction=[this](QString command,QString medium){return settingsStorage(command,medium);};
         advanced->acquireUpdate=[this]{

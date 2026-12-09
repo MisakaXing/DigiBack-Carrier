@@ -32,5 +32,7 @@ struct TouchShellControls {
     std::function<void()> resetPhotoZoom;
     std::function<void(QPoint)> panPhoto;
     std::function<void(QWidget *batteryWarning)> startupBatteryReady;
+    // Explicit construction-time helper injection for offline integration tests only.
+    QString rollbackHostEntry,updateVerifyHelper,updateSystemdRunner;
 };
 QWidget *createTouchShell(const TouchShellControls &controls);
