@@ -1354,6 +1354,7 @@ import sys
 from pathlib import Path
 p=Path(__file__).parent
 assert sys.argv[-3:]==['apply-sd','/sd/release.bin','a'*64]
+if (p/'changed-package').exists(): print('所选更新包已改变，请重新验证',file=sys.stderr);sys.exit(1)
 (p/'applied').touch()
 )PY",true);
 }
@@ -1426,6 +1427,7 @@ elif command == "update-packages":
         {"name":"release.bin", "path":"/sd/release.bin", "size_bytes":1048576, "release":"v2",
          "built_at":"2026-11-29T11:00:00Z", "latest":True},
         {"name":"legacy.bin", "path":"/sd/legacy.bin", "size_bytes":1048576}]
+    if Path(__file__).with_name("empty-update-card").exists(): status["packages"] = []
 elif command == "export-logs":
     if Path(__file__).with_name("log-fail").exists():
         status = {"error": "/mnt/phaseone-sd/" + "detail" * 150}
@@ -1810,6 +1812,15 @@ if(updateUiTest){
         if(w)for(auto *b:w->findChildren<QAbstractButton*>())if(b->isVisible()&&(b->text()==text||b->accessibleName()==text))return b;
         return nullptr;
     };
+    auto hits=[&](QAbstractButton *b){
+        check(b&&b->isVisible(),"touch target shown");auto *top=b->window();
+        for(auto pt:{QPoint(12,12),QPoint(b->width()-13,12),QPoint(12,b->height()-13),QPoint(b->width()-13,b->height()-13),b->rect().center()}){
+            const auto at=b->mapTo(top,pt);auto *hit=top->childAt(at);
+            if(!top->rect().contains(at)||!(hit==b||(hit&&b->isAncestorOf(hit))))throw std::runtime_error(
+                QString("button [%1] clipped or covered at (%2,%3) in %4×%5; target %6×%7")
+                   .arg(b->text()).arg(at.x()).arg(at.y()).arg(top->width()).arg(top->height()).arg(b->width()).arg(b->height()).toStdString());
+        }
+    };
     auto click=[&](QWidget *w,QString t){auto *b=btn(w,t);if(!b)throw std::runtime_error(("missing button "+t).toStdString());b->click();};
     auto marker=[&](QString n){QFile f(photos.filePath(n));check(f.open(QIODevice::WriteOnly),"mock state marker");};
     for(auto *sc:root->findChildren<QShortcut*>())if(sc->key()==QKeySequence("Ctrl+Down"))QMetaObject::invokeMethod(sc,"activated");
@@ -1820,13 +1831,21 @@ if(updateUiTest){
     auto *list=root->findChild<QListWidget*>("updatePackageList");
     check(active&&previous&&rollback&&scan&&list,"find real update page controls");
     checkEventually([&]{return active->text().contains("09-38")&&previous->text().contains("09-37")&&scan->isEnabled();},"host-state and SD ready");
-    shot(root,"home");rollback->click();wait(180);auto *dlg=QApplication::activeModalWidget();check(dlg,"rollback review sheet opened");
-    shot(dlg,"rollback");click(dlg,"取消");wait(80);check(!QFile::exists(photos.filePath("used")),"cancel preserves slot");
+    shot(root,"home");hits(scan);hits(rollback);touchTap(rollback,rollback->rect().center());wait(180);auto *dlg=QApplication::activeModalWidget();check(dlg,"rollback review sheet opened");
+    shot(dlg,"rollback");hits(btn(dlg,"取消"));hits(btn(dlg,"确认回滚"));click(dlg,"取消");wait(80);check(!QFile::exists(photos.filePath("used")),"cancel preserves slot");
+    marker("empty-update-card");scan->click();
+    auto *feedback=root->findChild<QLabel*>("updateFeedback");
+    checkEventually([&]{return feedback&&feedback->text().contains("没有找到")&&list->count()==0;},"empty inserted card is distinct from no card");
+    QFile::remove(photos.filePath("empty-update-card"));checkEventually([&]{return scan->isEnabled();},"may rescan");
     scan->click();checkEventually([&]{return list->count()==2;},"scan lists two packages");shot(root,"packages");
     check(!QFile::exists(photos.filePath("applied")),"scan cannot install");
     list->itemClicked(list->item(0));checkEventually([&]{auto *b=btn(QApplication::activeModalWidget(),"安装更新");return b&&b->isEnabled();},"verifies package before enabling install");
-    dlg=QApplication::activeModalWidget();shot(dlg,"install");click(dlg,"取消");wait(100);check(!QFile::exists(photos.filePath("applied")),"review and cancel cannot apply update");
+    dlg=QApplication::activeModalWidget();shot(dlg,"install");hits(btn(dlg,"取消"));hits(btn(dlg,"安装更新"));click(dlg,"取消");wait(100);check(!QFile::exists(photos.filePath("applied")),"review and cancel cannot apply update");
     list->itemClicked(list->item(0));checkEventually([&]{auto *b=btn(QApplication::activeModalWidget(),"安装更新");return b&&b->isEnabled();},"verify package again");
+    marker("changed-package");click(QApplication::activeModalWidget(),"安装更新");
+    checkEventually([&]{return btn(QApplication::activeModalWidget(),"关闭")!=nullptr;},"replacement after verification fails safely");
+    check(!QFile::exists(photos.filePath("applied")),"changed package never activates");click(QApplication::activeModalWidget(),"关闭");wait(100);
+    QFile::remove(photos.filePath("changed-package"));list->itemClicked(list->item(0));checkEventually([&]{auto *b=btn(QApplication::activeModalWidget(),"安装更新");return b&&b->isEnabled();},"manual reopen freshly verifies");
     click(QApplication::activeModalWidget(),"安装更新");checkEventually([&]{return QFile::exists(photos.filePath("applied"));},"explicit install uses original digest in protected command");
     checkEventually([&]{return btn(QApplication::activeModalWidget(),"关闭")!=nullptr;},"successful fake apply dismissible");click(QApplication::activeModalWidget(),"关闭");wait(100);
     rollback->click();dlg=QApplication::activeModalWidget();marker("stale");click(dlg,"确认回滚");
