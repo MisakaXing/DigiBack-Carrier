@@ -1,9 +1,12 @@
 #pragma once
 
 #include "settings_widgets.h"
+#include "current_page_stack.h"
+#include "firewire_bridge.h"
 #include "software_update.h"
 #include "album_share.h"
 #include "operation_feedback.h"
+#include "settings_list.h"
 #include "option_wheel.h"
 #include <QDateTime>
 #include <QJsonArray>
@@ -11,24 +14,34 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QTimeZone>
+#include <algorithm>
 #include <functional>
+#include <optional>
 
 class ApplianceSettings : public QObject {
-    class TouchList final : public QListWidget {
+    class TouchList final : public SettingsList {
         QPersistentModelIndex pressed;
         QPointF start,last;
+        QElapsedTimer inputClock;
         bool tracking=false, moved=false;
+        const bool wirelessNative;
     public:
-        TouchList(){
+        explicit TouchList(bool wireless=false):wirelessNative(wireless){
             setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
             viewport()->setAttribute(Qt::WA_AcceptTouchEvents);
         }
     protected:
+        void scrollContentsBy(int dx,int dy) override {
+            // These four-row nested network lists must not promote the live
+            // top-level backing store to a new OpenGL surface mid-gesture.
+            if(wirelessNative){QListWidget::scrollContentsBy(dx,dy);return;}
+            SettingsList::scrollContentsBy(dx,dy);
+        }
         bool viewportEvent(QEvent *event) override {
             const auto type=event->type();
             if(type!=QEvent::TouchBegin&&type!=QEvent::TouchUpdate&&
                type!=QEvent::TouchEnd&&type!=QEvent::TouchCancel)
-                return QListWidget::viewportEvent(event);
+                return SettingsList::viewportEvent(event);
             const auto *touch=static_cast<QTouchEvent*>(event);
 #if QT_VERSION >= QT_VERSION_CHECK(6,0,0)
             const auto points=touch->points();
@@ -39,21 +52,26 @@ class ApplianceSettings : public QObject {
 #endif
             auto *scroller=QScroller::scroller(viewport());
             if(type==QEvent::TouchBegin&&points.size()==1){
+                if(!inputClock.isValid())inputClock.start();
                 tracking=true;
                 start=last=local();
                 pressed=indexAt(start.toPoint());
                 moved=scroller->state()!=QScroller::Inactive;
-                scroller->handleInput(QScroller::InputPress,start);
+                // Start the new touch with a new scroll baseline. Letting
+                // QScroller infer flick braking can keep the last gesture's
+                // direction and discard the first reversed drag.
+                if(wirelessNative&&moved)scroller->stop();
+                scroller->handleInput(QScroller::InputPress,start,inputClock.elapsed());
             }else if(tracking){
                 if(!points.isEmpty())last=local();
                 moved|=points.size()>1||QLineF(start,last).length()>=QApplication::startDragDistance();
                 if(type==QEvent::TouchUpdate){
-                    if(moved)scroller->handleInput(QScroller::InputMove,last);
+                    if(moved)scroller->handleInput(QScroller::InputMove,last,inputClock.elapsed());
                 }else{
                     tracking=false;
                     if(type==QEvent::TouchCancel)scroller->stop();
                     else{
-                        scroller->handleInput(QScroller::InputRelease,last);
+                        scroller->handleInput(QScroller::InputRelease,last,inputClock.elapsed());
                         if(!moved&&pressed.isValid()&&pressed==indexAt(last.toPoint())){
                             auto *selected=item(pressed.row());
                             if(selected&&(selected->flags()&Qt::ItemIsEnabled)){
@@ -92,32 +110,103 @@ class ApplianceSettings : public QObject {
         portalBrowser.start("/usr/sbin/runuser",{"-u","linaro","--","/usr/bin/python3","-I","-",
             "open",wireless["interface"].toString(),station,portalUrl});
     }
-    QTimer serviceTimeout,wifiScanRetry;
+    QTimer serviceTimeout,wifiScanRetry,wirelessEntryRefresh;
     QString running, connectingSsid, wifiPasswordRetry;
     QSettings &prefs;
     QWidget *owner;
     QJsonObject wireless, identity;
     QLabel *wifiState=nullptr,*wifiSignal=nullptr,*nearbyStatus=nullptr;
     QLabel *hotspotName=nullptr,*hotspotPassword=nullptr;
+    QProcess aboutProbe;
+    QTimer aboutTimeout;
+    QElapsedTimer aboutAge;
+    bool aboutFailed=false;
     QHash<QString,QLabel*> aboutValues;
+    std::function<FirewireBridge::Report()> readFirewire;
     QListWidget *wifiList=nullptr, *knownWifiList=nullptr, *packages=nullptr;
     QLabel *storageState=nullptr, *storageFeedback=nullptr, *updateFeedback=nullptr, *logFeedback=nullptr;
-    TouchSettings::StatusMark *wirelessMark=nullptr,*updatesMark=nullptr,*logMark=nullptr;
+    TouchSettings::StatusMark *wirelessMark=nullptr,*hotspotMark=nullptr,*updatesMark=nullptr,*logMark=nullptr;
     TouchSettings::FailureDisclosure *wirelessFailure=nullptr,*updatesFailure=nullptr,*logFailure=nullptr;
+    QWidget *hotspotFailure=nullptr;
+    TouchSettings::ErrorDetails *hotspotError=nullptr;
+    QString hotspotRequestPassword;
+    QByteArray serviceStderrLine;
+    bool serviceStderrOverflow=false;
     QPointer<TouchSettings::OperationDialog> formatDialog;
     bool updateCardReady=false;
     QPushButton *scanPackages=nullptr,*internalFormat=nullptr, *sdFormat=nullptr, *internalLogs=nullptr, *sdLogs=nullptr;
     QCheckBox *radio=nullptr, *hotspot=nullptr;
+    QLabel *hotspotCapabilityHint=nullptr;
     QLabel *hotspotSummary=nullptr,*hotspotProgress=nullptr,*webUrl=nullptr,*webIp=nullptr,*webCode=nullptr,*webQr=nullptr;
     QComboBox *hotspotBand=nullptr;
+    OptionWheel *hotspotBandWheel=nullptr;
     QWidget *networksGroup=nullptr,*webGroup=nullptr,*wirelessIndex=nullptr;
     QStackedWidget *wirelessPages=nullptr;
     QPushButton *knownWifiEntry=nullptr,*wifiScanButton=nullptr;
+    QList<QPushButton*> hotspotEditors;
+    QString wirelessProgress;
+    bool modeReadbackPending=false;
+    struct WifiSelection {
+        QString ssid,bssid,security,interface;
+        bool saved,knownPage;
+    };
+    std::optional<WifiSelection> pendingWifiSelection;
     QJsonArray nearbyNetworks;
     QElapsedTimer wifiScanAge,nearbyNetworkAge;
     bool automaticWifiScan=false;
     bool wifiRefreshQueued=false, webQrLoading=false;
     bool syncingHotspotBand=false;
+    bool modePrompt=false;
+    QString pendingMode, modeGoal;
+    QString pendingHotspotBand;
+    bool pendingOn=false;
+    QString expectedMode() const {
+        return wireless["hotspot_active"].toBool()?"hotspot":wireless["wifi_enabled"].toBool()?"station":"off";
+    }
+    bool apMayStart() const {
+        return wireless["hotspot_active"].toBool()||wireless["hotspot_supported"].toBool()
+            ||wireless["hotspot_capability"].toString()=="unknown";
+    }
+    bool readerBusy() const {return running=="wifi-status"||running=="wifi-scan"||running=="identity";}
+    void requestMode(const QString &role,bool on){
+        if(modePrompt||modeReadbackPending||wifiOffAttempts||wireless["role_unverified"].toBool()||
+            wireless["interface"].toString().isEmpty())return;
+        pendingWifiSelection.reset();
+        pendingHotspotBand.clear();
+        if(!running.isEmpty()){
+            if(readerBusy()){pendingMode=role;pendingOn=on;}
+            return;
+        }
+        const QString previous=expectedMode();
+        if((previous==role)==on || (role=="hotspot"&&on&&!apMayStart()))return;
+        const bool ap=role=="hotspot";
+        const auto issue=[this,ap,on,previous]{
+            QJsonObject input{{"_expected_mode",previous}};
+            if(!ap)input["enabled"]=on;
+            modeGoal=on?(ap?"hotspot":"station"):"off";
+            if(!wirelessRun(ap?(on?"hotspot-start":"hotspot-stop"):"wifi-radio",input)){
+                modeGoal.clear();
+                syncWireless();
+            }
+        };
+        if(!on||previous=="off"){issue();return;}
+        modePrompt=true;
+        auto *dialog=new TouchSettings::OperationDialog(owner,ap?"切换到个人热点？":"切换到 Wi-Fi？",
+            ap?"当前 Wi-Fi 将断开，其他设备可以加入本机热点。":"个人热点将关闭，已加入的设备会断开连接。",
+            ap?"切换到热点":"切换到 Wi-Fi",[issue](TouchSettings::OperationDialog *d){d->accept();issue();},false);
+        dialog->setObjectName("wirelessModeConfirm");
+        connect(dialog,&QDialog::finished,this,[this]{modePrompt=false;syncWireless();});
+        syncWireless();
+        dialog->open();
+    }
+    bool requestHotspotBand(const QString &band){
+        if(band.isEmpty()||band==wireless["hotspot_band"].toString("2.4")||!hotspotBand->isEnabled())return false;
+        if(readerBusy()){
+            if(pendingMode.isEmpty())pendingHotspotBand=band;
+            return false;
+        }
+        return wirelessRun("hotspot-save",{{"band",band},{"_expected_mode",expectedMode()}});
+    }
     int wifiOffAttempts=0;
     TouchSettings::Switch *radioSwitch=nullptr, *hotspotSwitch=nullptr;
     QLabel *overlay;
@@ -353,8 +442,12 @@ class ApplianceSettings : public QObject {
         automaticWifiScan=run("wifi-scan");
     }
 
+    bool nearbyNetworksValid() const {
+        return nearbyNetworkAge.isValid()&&nearbyNetworkAge.elapsed()<60000;
+    }
+
     void updateNearbyNetworks(const QJsonObject &data,const QString &completed){
-        if(!data["wifi_enabled"].toBool()||data["interface"]!=wireless["interface"]){
+        if(!data["wifi_enabled"].toBool()||data["interface"]!=wireless.value("interface")){
             nearbyNetworks={};
             nearbyNetworkAge.invalidate();
             if(completed!="wifi-scan")wifiScanAge.invalidate();
@@ -372,30 +465,115 @@ class ApplianceSettings : public QObject {
         if(completed=="wifi-scan"||hasNearby){
             nearbyNetworks=observed;
             nearbyNetworkAge.restart();
-        }else if(nearbyNetworkAge.isValid()&&nearbyNetworkAge.elapsed()>=60000){
+        }else if(!nearbyNetworksValid()){
             nearbyNetworks={};
             nearbyNetworkAge.invalidate();
         }
     }
 
-    void finish() {
+    void setHotspotError(const QString &reason,const QJsonObject &reply={}) {
+        auto text=reason.trimmed();
+        const QStringList secrets={hotspotRequestPassword,wireless["hotspot_password"].toString(),
+            wireless["hotspot_default_password"].toString(),identity["serial_number"].toString(),
+            reply["hotspot_password"].toString(),reply["hotspot_default_password"].toString()};
+        for(const auto &secret:secrets)
+            if(!secret.isEmpty())text.replace(secret,QString("••••"));
+        hotspotError->setError(text);
+        hotspotError->setVisible(!text.isEmpty());
+        hotspotFailure->setVisible(!text.isEmpty());
+    }
+
+    void readServiceFeedback() {
+        const auto bytes=service.readAllStandardError();
+        if(!running.startsWith("hotspot"))return;
+        // This is a bounded JSON-lines event pipe, never a raw log display.
+        for(const char byte:bytes){
+            if(byte=='\n'){
+                const auto event=serviceStderrOverflow?QJsonObject():
+                    QJsonDocument::fromJson(serviceStderrLine).object();
+                serviceStderrLine.clear();serviceStderrOverflow=false;
+                const auto reason=event.value("error").toString().trimmed();
+                if(event.value("event")=="hotspot-driver-error"&&!reason.isEmpty()&&reason.size()<=512){
+                    setHotspotError(reason);
+                    syncWireless();
+                }
+            }else if(serviceStderrLine.size()<4096&&!serviceStderrOverflow){
+                serviceStderrLine.append(byte);
+            }else{
+                serviceStderrOverflow=true;
+                serviceStderrLine.clear();
+            }
+        }
+    }
+
+    void finish(bool processOk) {
+        readServiceFeedback();
         serviceTimeout.stop();
         auto data=QJsonDocument::fromJson(service.readAllStandardOutput()).object();
         const auto completed=running;
         const bool backgroundScan=automaticWifiScan&&completed=="wifi-scan";
         automaticWifiScan=false;
         running.clear();
+        const bool completedMode=!modeGoal.isEmpty();
+        const bool completedReadback=modeReadbackPending;
+        const bool completedHotspot=completed.startsWith("hotspot");
+        const auto hotspotActive=data.value("hotspot_active");
+        const auto wifiEnabled=data.value("wifi_enabled");
+        const auto roleUnverified=data.value("role_unverified");
+        const bool hasRoles=hotspotActive.isBool()&&wifiEnabled.isBool()&&
+            !(hotspotActive.toBool()&&wifiEnabled.toBool())&&(roleUnverified.isUndefined()||roleUnverified.isBool());
+        if(data.isEmpty()||(completedHotspot&&!processOk&&!data.contains("error")))data["error"]="系统服务暂不可用";
+        if(completedMode){
+            const QString actual=hotspotActive.toBool()?"hotspot":wifiEnabled.toBool()?"station":"off";
+            if(!data.contains("error")&&(actual!=modeGoal||!hasRoles||roleUnverified.toBool()))
+                data["error"]="无线模式未按预期切换，正在刷新实际状态";
+            modeGoal.clear();
+        }
+        if(completed!="identity"&&!data.contains("error")&&!hasRoles)data["error"]="无法确认无线状态";
+        modeReadbackPending=completedMode&&data.contains("error");
+        wirelessProgress=modeReadbackPending?QString("正在读取无线状态…"):QString();
+        if(!pendingMode.isEmpty()){
+            const QString role=pendingMode;
+            const bool on=pendingOn;
+            pendingMode.clear();
+            if(!data.contains("error"))QTimer::singleShot(0,this,[this,role,on]{
+                if(wirelessPages->isVisible())requestMode(role,on);
+            });
+        }
+        if(!pendingHotspotBand.isEmpty()){
+            const auto band=pendingHotspotBand;
+            pendingHotspotBand.clear();
+            // Apply an intentional wheel selection after a reader, provided it
+            // still describes the same interface and wireless role.
+            if(!data.contains("error")){
+                const auto interface=wireless.value("interface").toString();
+                const auto role=expectedMode();
+                QTimer::singleShot(0,this,[this,band,interface,role]{
+                    if(hotspotBand->parentWidget()->isVisible()&&wireless.value("interface").toString()==interface&&expectedMode()==role)
+                        requestHotspotBand(band);
+                });
+            }
+        }
+        if(pendingWifiSelection){
+            if(data.contains("error"))pendingWifiSelection.reset();
+            // Let the updated network data and lists settle before a connection
+            // request can open its password dialog.
+            else QTimer::singleShot(0,this,[this,completed]{
+                if(!pendingWifiSelection||!running.isEmpty())return;
+                if(completed=="identity"){
+                    if(!run("wifi-status"))pendingWifiSelection.reset();
+                }else replayWifiSelection();
+            });
+        }
         if(completed=="wifi-scan"){
             wifiScanButton->setText("扫描附近网络");
             wifiScanButton->setEnabled(true);
         }
-        if(completed.startsWith("hotspot")&&hotspotProgress)hotspotProgress->hide();
         if(wifiOffAttempts>0)QTimer::singleShot(400,this,[this]{applyWirelessDefault();});
         else if(wifiRefreshQueued){
             wifiRefreshQueued=false;
             QTimer::singleShot(0,this,[this]{if(wirelessPages->isVisible()&&running.isEmpty())run("wifi-status");});
         }
-        if(data.isEmpty())data["error"]="系统服务暂不可用";
         if(completed=="identity"){
             if(!data.contains("error"))identity=data;
             refreshIdentity();
@@ -406,41 +584,71 @@ class ApplianceSettings : public QObject {
             return;
         }
         if(data.contains("error")){
+            if(completedReadback||completed=="wifi-status"){
+                // A failed observation is not the previous successful state.
+                wireless=QJsonObject{{"interface",QJsonValue::Null},{"wifi_enabled",false},
+                    {"hotspot_active",false},{"hardware_fault","read_error"},
+                    {"status","无法读取无线状态，请检查无线服务"}};
+            }
+            if(completedHotspot){
+                const auto reason=data.value("error").toString().trimmed();
+                setHotspotError(reason.isEmpty()?QString("系统服务暂不可用"):reason,data);
+                hotspotRequestPassword.clear();
+            }
             syncWireless();
+            if(modeReadbackPending){
+                if(!run("wifi-status")){
+                    modeReadbackPending=false;
+                    wirelessProgress.clear();
+                    syncWireless();
+                }
+            }else if(completedHotspot||completed=="wifi-off-all")
+                QTimer::singleShot(0,this,[this]{if(wirelessPages->isVisible()&&running.isEmpty())run("wifi-status");});
+            if(completedHotspot){
+                if(!modeReadbackPending)wirelessMark->setState(TouchSettings::StatusMark::Idle);
+                return;
+            }
             if(completed=="wifi-scan")nearbyStatus->setText("暂未能更新附近网络");
             if(backgroundScan)return;
-            const bool passwordFailed=completed=="wifi-connect"&&data["error_code"]=="wifi-password";
+            const bool passwordFailed=completed=="wifi-connect"&&data.value("error_code")=="wifi-password";
             if(passwordFailed)wifiPasswordRetry=connectingSsid;
-            wifiState->setText(passwordFailed?"密码验证失败 · 请重新输入":"无线操作失败");
-            wirelessFailure->setError(data["error"].toString());
-            wirelessMark->setState(TouchSettings::StatusMark::Failure);
+            if(!modeReadbackPending&&completed!="wifi-status")wifiState->setText(passwordFailed?"密码验证失败 · 请重新输入":"无线操作失败");
+            wirelessFailure->setError(data.value("error").toString());
+            if(!modeReadbackPending)wirelessMark->setState(TouchSettings::StatusMark::Failure);
             return;
         }
+        if(completedHotspot){hotspotRequestPassword.clear();setHotspotError({});}
+        if(completed=="wifi-radio"&&wireless["hotspot_active"].toBool()&&wifiEnabled.toBool())
+            setHotspotError({});
         if(completed=="wifi-connect"&&wifiPasswordRetry==connectingSsid)wifiPasswordRetry.clear();
         const auto oldNearby=nearbyNetworks;
         updateNearbyNetworks(data,completed);
-        if(completed=="wifi-connect"||(completed=="wifi-radio"&&data["wifi_enabled"].toBool()))wifiScanAge.invalidate();
-        const bool refreshNetworks=data["networks"]!=wireless["networks"]||
-            nearbyNetworks!=oldNearby||data["station_uuid"]!=wireless["station_uuid"]||
-            data["known_networks"]!=wireless["known_networks"]||data["connected_ssid"]!=wireless["connected_ssid"];
-        if(wireless["station_uuid"]!=data["station_uuid"]){
+        if(completed=="wifi-connect"||(completed=="wifi-radio"&&wifiEnabled.toBool()))wifiScanAge.invalidate();
+        const bool stationChanged=data.value("station_uuid")!=wireless.value("station_uuid");
+        const bool refreshNetworks=data.value("networks")!=wireless.value("networks")||
+            nearbyNetworks!=oldNearby||stationChanged||
+            data.value("known_networks")!=wireless.value("known_networks")||
+            data.value("connected_ssid")!=wireless.value("connected_ssid");
+        if(stationChanged){
             checkedStation.clear();promptedStation.clear();checkingStation.clear();portalState.clear();portalUrl.clear();
         }
+        if(wireless.value("hardware_fault").toString()=="read_error"&&!data.contains("hardware_fault"))
+            wirelessFailure->setError({});
         wireless=data;
         if(completed=="wifi-off-all")wifiOffAttempts=0;
         if(hotspotName){
-            const auto plannedName=data["hotspot_ssid"].toString("—");
-            hotspotName->setText(data["hotspot_active"].toBool()
-                ?data["hotspot_live_ssid"].toString(plannedName):plannedName);
-            hotspotPassword->setText(data["hotspot_password"].toString("—"));
+            const auto plannedName=data.value("hotspot_ssid").toString("—");
+            hotspotName->setText(hotspotActive.toBool()
+                ?data.value("hotspot_live_ssid").toString(plannedName):plannedName);
+            hotspotPassword->setText(data.value("hotspot_password").toString("—"));
         }
         if(refreshNetworks){
-            wifiList->clear();
-            knownWifiList->clear();
-            const auto connectedSsid=data["connected_ssid"].toString();
-            const bool stationConnected=!data["station_uuid"].toString().isEmpty();
+            const int nearbyOffset=wifiList->verticalScrollBar()->value();
+            const int knownOffset=knownWifiList->verticalScrollBar()->value();
+            const auto connectedSsid=data.value("connected_ssid").toString();
+            const bool stationConnected=!data.value("station_uuid").toString().isEmpty();
             QJsonObject currentAccessPoint;
-            for(const auto &network:data["networks"].toArray()){
+            for(const auto &network:data.value("networks").toArray()){
                 const auto accessPoint=network.toObject();
                 if(accessPoint["ssid"].toString()==connectedSsid&&accessPoint["in_use"].toBool()){
                     currentAccessPoint=accessPoint;
@@ -462,14 +670,33 @@ class ApplianceSettings : public QObject {
                 strongest.insert(ssid,accessPoint);
             }
             QSet<QString> savedNames;
-            for(const auto &network:data["known_networks"].toArray()){
+            QStringList knownOrder;
+            for(const auto &profile:data.value("known_networks").toArray()){
+                const auto key=profile.toObject()["ssid"].toString();
+                if(!key.isEmpty()&&!knownOrder.contains(key))knownOrder<<key;
+            }
+            // A status poll frequently changes RSSI only. Don't destroy live
+            // rows, persistent press indexes or scroll position in that case.
+            auto sameOrder=[](QListWidget *list,const QStringList &keys){
+                if(list->count()!=keys.size())return false;
+                for(int i=0;i<keys.size();++i)
+                    if(list->item(i)->data(Qt::UserRole).toJsonObject()["ssid"].toString()!=keys[i])return false;
+                return true;
+            };
+            const bool keepKnown=sameOrder(knownWifiList,knownOrder);
+            const bool keepNearby=sameOrder(wifiList,orderedNames);
+            if(!keepKnown)knownWifiList->clear();
+            if(!keepNearby)wifiList->clear();
+            int knownRow=0,nearbyRow=0;
+            for(const auto &network:data.value("known_networks").toArray()){
                 const auto v=network.toObject();
                 const auto ssid=v["ssid"].toString();
                 if(ssid.isEmpty()||savedNames.contains(ssid))continue;
                 savedNames.insert(ssid);
                 const bool connected=stationConnected&&ssid==connectedSsid;
                 const int strength=connected?currentSignal:strongest.value(ssid)["signal"].toInt(-1);
-                auto *item=new QListWidgetItem(connected?QString("✓  ")+ssid:ssid,knownWifiList);
+                auto *item=keepKnown?knownWifiList->item(knownRow++):new QListWidgetItem(knownWifiList);
+                item->setText(connected?QString("✓  ")+ssid:ssid);
                 item->setIcon(signalIcon(strength,!v["security"].toString().isEmpty()));
                 item->setData(Qt::UserRole,v);
                 item->setSizeHint(QSize(300,88));
@@ -479,19 +706,22 @@ class ApplianceSettings : public QObject {
                 auto v=strongest.value(ssid);
                 const bool saved=savedNames.contains(ssid);
                 v["saved"]=saved;
-                auto *item=new QListWidgetItem(saved?ssid+"  ·  已知":ssid,wifiList);
+                auto *item=keepNearby?wifiList->item(nearbyRow++):new QListWidgetItem(wifiList);
+                item->setText(saved?ssid+"  ·  已知":ssid);
                 const auto security=v["security"].toString();
                 item->setIcon(signalIcon(v["signal"].toInt(-1),!security.isEmpty()&&security!="--"));
                 item->setData(Qt::UserRole,v);
                 item->setSizeHint(QSize(300,88));
             }
             wifiList->setFixedHeight(qMin(wifiList->count(),4)*88+4);
+            if(!keepKnown){knownWifiList->doItemsLayout();knownWifiList->verticalScrollBar()->setValue(knownOffset);}
+            if(!keepNearby){wifiList->doItemsLayout();wifiList->verticalScrollBar()->setValue(nearbyOffset);}
         }
         syncWireless();
         checkPortal();
         if(completed!="wifi-status"&&!backgroundScan)wirelessFailure->setError({});
-        wirelessMark->setState(data["station_uuid"].toString().isEmpty()?TouchSettings::StatusMark::Idle:TouchSettings::StatusMark::Success);
-        if(!wifiScanAge.isValid()&&data["wifi_enabled"].toBool())wifiScanRetry.start();
+        wirelessMark->setState(!data.value("hardware_fault").toString().isEmpty()?TouchSettings::StatusMark::Failure:data.value("station_uuid").toString().isEmpty()?TouchSettings::StatusMark::Idle:TouchSettings::StatusMark::Success);
+        if(!wifiScanAge.isValid()&&wifiEnabled.toBool())wifiScanRetry.start();
     }
     static QIcon signalIcon(int strength,bool secure){
         QPixmap image(68,48);image.fill(Qt::transparent);
@@ -511,40 +741,65 @@ class ApplianceSettings : public QObject {
         return QIcon(image);
     }
     void syncWireless() {
+        if(foregroundChanged)foregroundChanged(wirelessPages);
         const auto name=wireless["interface"].toString();
         const bool active=wireless["hotspot_active"].toBool();
         const bool wifi=!active&&wireless["wifi_enabled"].toBool();
-        const bool canUseHotspot=!name.isEmpty()&&wireless["hotspot_supported"].toBool()&&wifiOffAttempts==0;
-        radioSwitch->reflect(wifi);
-        hotspotSwitch->reflect(active);
-        radioSwitch->setEnabled(!name.isEmpty()&&wifiOffAttempts==0);
+        const bool hardwareFault=!wireless["hardware_fault"].toString().isEmpty();
+        const bool available=!hardwareFault&&!name.isEmpty()&&!wireless["role_unverified"].toBool();
+        const bool busy=modePrompt||modeReadbackPending||wifiOffAttempts>0||(!running.isEmpty()&&!readerBusy());
+        const bool ready=available&&!busy;
+        const bool hotspotAvailable=available&&apMayStart();
+        const bool canUseHotspot=ready&&hotspotAvailable;
+        if(hotspotCapabilityHint)hotspotCapabilityHint->setText(!available?
+            wireless["status"].toString("正在检测无线网卡…"):
+            active?"本次热点信道固定。关闭热点后可修改设置。":
+            !apMayStart()?"当前无线网卡未报告热点能力，无法开启个人热点。":
+            "开启个人热点会断开 Wi-Fi，仅提供相册共享和本地控制。");
+        radioSwitch->reflect(available&&wifi);
+        hotspotSwitch->reflect(available&&active);
+        radioSwitch->setEnabled(ready);
         hotspotSwitch->setEnabled(canUseHotspot);
-        hotspotBand->setEnabled(canUseHotspot);
+        hotspotBand->setEnabled(canUseHotspot&&!active);
+        hotspotBandWheel->setEnabled(hotspotBand->isEnabled());
+        for(auto *editor:hotspotEditors)editor->setEnabled(ready&&!active);
         const int bandIndex=hotspotBand->findData(wireless["hotspot_band"].toString("2.4"));
         syncingHotspotBand=true;
         hotspotBand->setCurrentIndex(qMax(0,bandIndex));
         syncingHotspotBand=false;
-        if(!wireless.contains("interface"))return;
+        const bool showingHotspotProgress=!modeGoal.isEmpty()||modeReadbackPending||running.startsWith("hotspot");
+        const QString hotspotStatus=running.startsWith("hotspot")&&!hotspotFailure->isHidden()?QString("操作失败"):
+            showingHotspotProgress?wirelessProgress:
+            !hotspotAvailable?(wireless.contains("interface")?QString("不可用"):QString("正在检查无线接口…")):
+            active?QString("已开启"):QString("未开启");
+        hotspotProgress->setText(hotspotStatus);
+        using Mark=TouchSettings::StatusMark;
+        hotspotMark->setState(hardwareFault||!hotspotFailure->isHidden()?Mark::Failure:showingHotspotProgress?Mark::Loading:
+            hotspotAvailable&&active?Mark::Success:Mark::Idle);
+        hotspotSummary->setText(!showingHotspotProgress&&hotspotAvailable&&active?hotspotBand->currentText():hotspotStatus);
         const auto ssid=wireless["connected_ssid"].toString();
-        const bool station=wifi&&!wireless["station_uuid"].toString().isEmpty();
+        const bool station=available&&wifi&&!wireless["station_uuid"].toString().isEmpty();
         const auto current=ssid.isEmpty()?QString("已连接"):ssid;
-        wifiState->setText(station?current:wireless["status"].toString("未连接"));
-        wifiSignal->setVisible(station);
-        portalButton->setVisible(station&&portalState=="portal");
+        wifiState->setText(station?current:wireless["status"].toString("正在检查无线接口…"));
+        wifiSignal->setVisible(station&&wirelessProgress.isEmpty());
+        portalButton->setVisible(station&&portalState=="portal"&&wirelessProgress.isEmpty());
         portalButton->setEnabled(station&&portalBrowser.state()==QProcess::NotRunning);
         if(station&&portalState=="online")wifiState->setText(current+"  ·  已联网");
         if(station&&portalState=="portal")wifiState->setText(current+"  ·  需要网页认证");
         if(station&&portalState=="limited")wifiState->setText(current+"  ·  互联网尚未连通");
-        hotspotSummary->setText(active?hotspotBand->currentText():QString("未开启"));
+        if(!wirelessProgress.isEmpty())wifiState->setText(wirelessProgress);
         const auto address=wireless["hotspot_address"].toString();
         webIp->setText(address.isEmpty()?"正在获取地址…":QString("http://%1/").arg(address));
         webUrl->setText(wireless["portal_url"].toString("http://db.link/"));
-        networksGroup->setVisible(wifi&&!name.isEmpty());
+        networksGroup->setVisible(wifi&&available);
         wifiList->setVisible(wifiList->count()>0);
         nearbyStatus->setVisible(wifiList->count()==0);
         nearbyStatus->setText(running=="wifi-scan"||!wifiScanAge.isValid()?"正在搜索附近网络…":"未发现其他网络");
-        knownWifiEntry->setEnabled(wifi&&knownWifiList->count()>0);
-        webGroup->setVisible(active);
+        networksGroup->setEnabled(ready);
+        knownWifiList->setEnabled(ready&&wifi);
+        knownWifiEntry->setEnabled(ready&&wifi&&knownWifiList->count()>0);
+        wifiScanButton->setEnabled(ready&&running!="wifi-scan");
+        webGroup->setVisible(available&&active&&!showingHotspotProgress);
     }
     void applyWirelessDefault() {
         if(!wifiOffAttempts||service.state()!=QProcess::NotRunning)return;
@@ -553,6 +808,7 @@ class ApplianceSettings : public QObject {
     }
     bool run(const QString &command,const QJsonObject &input={}) {
         if(service.state()!=QProcess::NotRunning)return false;
+        serviceStderrLine.clear();serviceStderrOverflow=false;
         running=command;
         if(command=="wifi-scan"){
             wifiScanRetry.stop();
@@ -574,11 +830,12 @@ class ApplianceSettings : public QObject {
         }
         wirelessFailure->setError({});
         if(command=="wifi-scan")return true;
-        if(command!="wifi-status"){
-            portalButton->hide();
-            radioSwitch->setEnabled(false);hotspotSwitch->setEnabled(false);
-            hotspotBand->setEnabled(false);
+        if(command.startsWith("hotspot")){
+            setHotspotError({});
+            hotspotRequestPassword=input["password"].toString();
+            if(modeGoal.isEmpty()&&wireless["hotspot_active"].toBool())modeGoal="hotspot";
         }
+        if(!readerBusy())pendingWifiSelection.reset();
         QString progress="正在读取无线状态…";
         if(command=="wifi-connect")progress="正在连接 Wi-Fi…";
         else if(command=="wifi-radio")progress=input["enabled"].toBool()?"正在开启 Wi-Fi…":"正在关闭 Wi-Fi…";
@@ -586,11 +843,8 @@ class ApplianceSettings : public QObject {
         else if(command=="hotspot-start")progress="正在开启热点…";
         else if(command=="hotspot-stop")progress="正在关闭热点…";
         else if(command=="hotspot-save")progress="正在保存热点设置…";
-        wifiState->setText(progress);
-        if(command.startsWith("hotspot")&&hotspotProgress){
-            hotspotProgress->setText(progress);
-            hotspotProgress->show();
-        }
+        wirelessProgress=progress;
+        syncWireless();
         wirelessMark->setState(TouchSettings::StatusMark::Loading);
         return true;
     }
@@ -645,8 +899,13 @@ class ApplianceSettings : public QObject {
         return input;
     }
     void editHotspot(){
-        const auto input=networkForm(true,wireless["hotspot_ssid"].toString(identity["hotspot_default_ssid"].toString()));
-        if(!input.isEmpty())wirelessRun(wireless["hotspot_active"].toBool()?"hotspot-start":"hotspot-save",input);
+        if(wireless["hotspot_active"].toBool())return;
+        const auto role=expectedMode();
+        auto input=networkForm(true,wireless["hotspot_ssid"].toString(identity["hotspot_default_ssid"].toString()));
+        if(!input.isEmpty()&&!wireless["hotspot_active"].toBool()){
+            input["_expected_mode"]=role;
+            wirelessRun("hotspot-save",input);
+        }
     }
     void requestControlQr(){
         if(webQrLoading||webCode->text()=="—"||webQr->property("ready").toBool())return;
@@ -673,15 +932,72 @@ class ApplianceSettings : public QObject {
         process->closeWriteChannel();
     }
     void connectWifi(const QString &name={},const QString &bssid={},bool open=false) {
+        const auto adapter=wireless["interface"].toString();
+        if(!running.isEmpty()||!stationAvailable(adapter))return;
         const bool needsPassword=!name.isEmpty()&&name==wifiPasswordRetry;
         auto input=open&&!needsPassword?QJsonObject{{"ssid",name},{"bssid",bssid},{"password",""}}:networkForm(false,name,bssid);
-        if(!input.isEmpty()&&wirelessRun("wifi-connect",input))connectingSsid=input["ssid"].toString();
+        if(input.isEmpty()||!running.isEmpty()||!wirelessPages->isVisible()||!stationAvailable(adapter))return;
+        input["_expected_mode"]="station";
+        if(wirelessRun("wifi-connect",input))connectingSsid=input["ssid"].toString();
     }
+    bool stationAvailable(const QString &adapter) const {
+        const auto deviceState=wireless["device_state"].toString();
+        return !adapter.isEmpty()&&wireless["interface"].toString()==adapter&&expectedMode()=="station"&&
+            deviceState!="unavailable"&&deviceState!="unmanaged"&&
+            !wireless["role_unverified"].toBool()&&!wifiOffAttempts&&!modePrompt&&!modeReadbackPending;
+    }
+    void selectWifi(const QJsonObject &row,bool knownPage) {
+        WifiSelection intent{row["ssid"].toString(),row["bssid"].toString(),row["security"].toString(),
+            wireless["interface"].toString(),knownPage||row["saved"].toBool(),knownPage};
+        if(intent.ssid.isEmpty()||intent.ssid==wireless["connected_ssid"].toString()||
+            !stationAvailable(intent.interface)||!pendingMode.isEmpty())return;
+        if(readerBusy()){
+            pendingWifiSelection=intent;
+            return;
+        }
+        if(running.isEmpty())connectSelectedWifi(intent);
+    }
+    void connectSelectedWifi(const WifiSelection &intent) {
+        const bool open=intent.security.isEmpty()||intent.security=="--";
+        connectWifi(intent.ssid,intent.saved?QString():intent.bssid,intent.saved||open);
+    }
+    void replayWifiSelection() {
+        const auto intent=*pendingWifiSelection;
+        pendingWifiSelection.reset();
+        const auto *list=intent.knownPage?knownWifiList:wifiList;
+        if(!list->isVisible()||QApplication::activeModalWidget()||!stationAvailable(intent.interface)||
+            intent.ssid==wireless.value("connected_ssid").toString())return;
+        if(!intent.knownPage){
+            // Status can omit scan rows; a real scan replaces the cache, even when empty.
+            if(!nearbyNetworksValid()||std::none_of(nearbyNetworks.cbegin(),nearbyNetworks.cend(),[&](const QJsonValue &entry){
+                const auto network=entry.toObject();
+                return network["ssid"].toString()==intent.ssid&&network["bssid"].toString()==intent.bssid&&
+                    network["security"].toString()==intent.security;
+            }))return;
+        }
+        if(intent.saved){
+            const auto profiles=wireless.value("known_networks").toArray();
+            if(std::none_of(profiles.cbegin(),profiles.cend(),[&](const QJsonValue &entry){
+                const auto profile=entry.toObject();
+                return profile["ssid"].toString()==intent.ssid&&
+                    (!intent.knownPage||profile["security"].toString()==intent.security);
+            }))return;
+        }
+        connectSelectedWifi(intent);
+    }
+protected:
+    bool eventFilter(QObject *target,QEvent *event) override {
+        if(event->type()==QEvent::Hide&&pendingWifiSelection&&
+            target==(pendingWifiSelection->knownPage?knownWifiList:wifiList))pendingWifiSelection.reset();
+        return QObject::eventFilter(target,event);
+    }
+private:
     QList<QWidget*> aboutRows(std::initializer_list<std::pair<const char*,const char*>> fields) {
         QList<QWidget*> rows;
         for(const auto &field:fields){
             auto *reading=new QLabel("—");
             reading->setObjectName("aboutValue");
+            reading->setProperty("aboutField",QString::fromLatin1(field.first));
             reading->setTextFormat(Qt::PlainText);
             reading->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
             reading->setMaximumWidth(680);
@@ -699,7 +1015,10 @@ class ApplianceSettings : public QObject {
     }
     void setAbout(const QString &key,const QString &text) {
         if(auto *value=aboutValues.value(key))
-            if(value->text()!=text)value->setText(text);
+            if(value->text()!=text){
+                if(foregroundChanged)foregroundChanged(value);
+                value->setText(text);
+            }
     }
     void setAboutNetwork(const QString &key,const QString &text){
         auto *label=aboutValues.value(key);
@@ -707,33 +1026,81 @@ class ApplianceSettings : public QObject {
         setAbout(key,text);
         label->parentWidget()->setVisible(!text.isEmpty());
     }
+    void refreshFirewireAbout() {
+        const auto info=readFirewire();
+        setAbout("firewire_model",info.model.isEmpty()?"—":info.model);
+        setAbout("firewire_revision",info.revision.isEmpty()?"—":info.revision);
+        setAbout("firewire_link",info.link.isEmpty()?"—":info.link);
+        const QString reason=info.state==FirewireBridge::State::Ready?QString():FirewireBridge::text(info.state);
+        if(auto *status=aboutValues.value("firewire_status")){
+            setAbout("firewire_status",reason);
+            status->parentWidget()->setVisible(!reason.isEmpty());
+        }
+    }
+    // Device identity is read at viewer startup, independently of Wi-Fi commands.
+    void consumeAboutSnapshot() {
+        while(aboutProbe.canReadLine()){
+            const auto obj=QJsonDocument::fromJson(aboutProbe.readLine()).object();
+            if(obj.isEmpty()||obj.contains("error")||!obj.contains("board_model"))continue;
+            identity=obj;
+            aboutFailed=false;
+            refreshIdentity();
+            if(hotspotName&&hotspotPassword&&wireless.isEmpty()){
+                hotspotName->setText(identity["hotspot_default_ssid"].toString("—"));
+                hotspotPassword->setText(identity["serial_number"].toString("—"));
+            }
+        }
+    }
+    void startAboutProbe(){
+        if(aboutProbe.state()!=QProcess::NotRunning)return;
+        if(aboutAge.isValid()&&aboutAge.elapsed()<30000)return;
+        aboutAge.start();
+        auto env=QProcessEnvironment::systemEnvironment();
+        env.insert("PHASEONE_IDENTITY_STREAM","1");
+        aboutProbe.setProcessEnvironment(env);
+        aboutProbe.start("python3",{settingsHelperPath(),"identity"});
+        aboutProbe.closeWriteChannel();
+        aboutTimeout.start(22000);
+    }
     QWidget *aboutPage() {
         auto *page=new QWidget;
         auto *groups=new QVBoxLayout(page);
         groups->setContentsMargins(0,0,0,0);
         groups->setSpacing(20);
         groups->addWidget(aboutGroup("设备",{{"model","设备型号"},{"serial","序列号"},{"cpu","处理器"},{"memory","内存"}}));
-        groups->addWidget(aboutGroup("系统与存储",{{"app","应用版本"},{"os","系统版本"},{"kernel","内核版本"},{"disk","内置容量"},{"usable","可用照片空间"}}));
+        groups->addWidget(aboutGroup("系统与存储",{{"app","应用版本"},{"os","系统版本"},{"kernel","内核版本"},
+            {"emmc_model","eMMC 型号"},{"emmc_life","eMMC 可用寿命"},{"disk","内置容量"},{"usable","可用照片空间"}}));
         auto *networkDetails=new QWidget;
         auto *networkRows=new QVBoxLayout(networkDetails);
         networkRows->setContentsMargins(0,0,0,0);networkRows->setSpacing(0);
         for(auto *row:aboutRows({{"wifi_ssid","当前 Wi-Fi"},{"ipv4","IPv4 地址"},{"gateway4","IPv4 网关"},
                                 {"ipv6","IPv6 地址"},{"gateway6","IPv6 网关"},{"dns","DNS 服务器"}}))
             networkRows->addWidget(row);
-        auto wifiRows=aboutRows({{"wireless_model","模块型号"},{"mac","Wi-Fi MAC 地址"},{"usb","USB ID"}});
+        auto wifiRows=aboutRows({{"wireless_status","模块状态"},{"wireless_model","模块型号"},{"mac","Wi-Fi MAC 地址"},{"usb","USB ID"}});
         wifiRows<<networkDetails;
         groups->addWidget(TouchSettings::section("无线模块",wifiRows));
+        groups->addWidget(aboutGroup("火线控制器",{{"firewire_model","火线桥"},{"firewire_revision","芯片版本"},
+            {"firewire_link","连接链路"},{"firewire_status","状态"}}));
         groups->addWidget(aboutGroup("数码后背",{{"back","型号"},{"back_serial","后背序列号"},{"exposures","累计拍摄"}}));
         groups->addWidget(aboutGroup("后背固件",{{"firmware","主固件 · Main"},{"boot","启动固件 · Boot"},
             {"fpga","FPGA"},{"cpld","CPLD"},{"pavr","PAVR"},{"uavr","UAVR / UIFC"},{"tgen","TGEN"}}));
         refreshIdentity();
         backStatus({},false);
         auto *timer=new QTimer(page);
-        connect(timer,&QTimer::timeout,this,[this,page]{if(page->isVisible()&&running.isEmpty())run("identity");});
-        timer->start(6500);
+        connect(timer,&QTimer::timeout,this,[this,page]{if(page->isVisible())startAboutProbe();});
+        timer->start(30000);
+        // Do not wait for the separate system identity process to report a bridge fault.
+        auto *bridgeTimer=new QTimer(page);
+        connect(bridgeTimer,&QTimer::timeout,this,[this,page]{if(page->isVisible())refreshFirewireAbout();});
+        bridgeTimer->start(2000);
         return page;
     }
     void refreshIdentity() {
+        if(identity.isEmpty()){
+            const QString state=aboutFailed?QStringLiteral("读取失败"):QStringLiteral("读取中…");
+            for(const auto &k:{"model","serial","cpu","memory","disk","emmc_model","emmc_life","os","kernel","app","wireless_status","wireless_model","mac","usb"})setAbout(k,state);
+            return;
+        }
         const auto cpu=part(identity,"cpu");
         const auto cores=value(identity["cpu_cores"]," 核");
         const auto wifi=identity["wireless"].toObject();
@@ -742,9 +1109,22 @@ class ApplianceSettings : public QObject {
         setAbout("cpu",cores=="—"?cpu:cpu+" · "+cores);
         setAbout("memory",gigabytes(identity["memory_total_bytes"]));
         setAbout("disk",gigabytes(identity["storage_total_bytes"]));
+        const auto emmc=identity["emmc"].toObject();
+        setAbout("emmc_model",part(emmc,"model"));
+        const auto remaining=emmc["remaining_percent"].toArray();
+        QString life=emmc.isEmpty()?"—":"未报告";
+        if(emmc["life_exceeded"].toBool())life="已超出估算寿命";
+        else if(remaining.size()==2&&remaining.at(0).isDouble()&&remaining.at(1).isDouble())
+            life=QString("约 %1–%2%").arg(remaining.at(0).toInt()).arg(remaining.at(1).toInt());
+        const auto reserve=emmc["reserve_state"].toString();
+        if(reserve=="normal")life+=" · 备用块正常";
+        else if(reserve=="warning")life+=" · 备用块预警";
+        else if(reserve=="urgent")life+=" · 备用块紧急";
+        setAbout("emmc_life",life);
         setAbout("os",part(identity,"os_version"));
         setAbout("kernel",part(identity,"kernel_version"));
         setAbout("app",identity["app_version"].toString("开发构建"));
+        setAbout("wireless_status",wifi.isEmpty()?(aboutFailed?QStringLiteral("读取失败"):QStringLiteral("读取中…")):part(wifi,"hardware_status"));
         setAbout("wireless_model",part(wifi,"model"));
         setAbout("mac",part(wifi,"mac_address"));
         setAbout("usb",part(wifi,"usb_id"));
@@ -799,9 +1179,11 @@ public:
     std::function<void()> releaseUpdate;
     std::function<QString()> resetPreferences;
     std::function<void()> restartApplication;
+    std::function<void(QWidget *)> foregroundChanged;
 
-    ApplianceSettings(QWidget *parent,QWidget *canvas,QSettings &settings)
-        :QObject(parent),prefs(settings),owner(parent),overlay(new QLabel(canvas)){
+    ApplianceSettings(QWidget *parent,QWidget *canvas,QSettings &settings,
+                      std::function<FirewireBridge::Report()> bridgeProbe=[] {return FirewireBridge::report();})
+        :QObject(parent),prefs(settings),owner(parent),readFirewire(std::move(bridgeProbe)),overlay(new QLabel(canvas)){
         overlay->setObjectName("developerOsd");
         overlay->setTextFormat(Qt::PlainText);
         overlay->setWordWrap(true);
@@ -814,8 +1196,22 @@ public:
             if(!data.isEmpty()&&!data.contains("error"))telemetry=data;
             updateOverlay();
         });
-        connect(&service,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this]{finish();});
-        connect(&service,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){if(e==QProcess::FailedToStart)finish();});
+        aboutTimeout.setSingleShot(true);
+        connect(&aboutTimeout,&QTimer::timeout,&aboutProbe,&QProcess::kill);
+        connect(&aboutProbe,&QProcess::readyReadStandardOutput,this,[this]{consumeAboutSnapshot();});
+        connect(&aboutProbe,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this](int code,QProcess::ExitStatus status){
+            aboutTimeout.stop();consumeAboutSnapshot();
+            aboutFailed=code!=0||status!=QProcess::NormalExit||identity.isEmpty();
+            if(aboutFailed){identity.remove("wireless");refreshIdentity();}
+        });
+        connect(&aboutProbe,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){
+            if(e==QProcess::FailedToStart){aboutTimeout.stop();aboutFailed=true;identity.remove("wireless");refreshIdentity();}
+        });
+        QTimer::singleShot(0,this,[this]{startAboutProbe();refreshFirewireAbout();});
+        connect(&service,&QProcess::readyReadStandardError,this,[this]{readServiceFeedback();});
+        connect(&service,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,
+            [this](int code,QProcess::ExitStatus status){finish(code==0&&status==QProcess::NormalExit);});
+        connect(&service,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){if(e==QProcess::FailedToStart)finish(false);});
         connect(&portalCheck,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this]{
             const auto result=QString::fromLatin1(portalCheck.readAllStandardOutput()).trimmed();
             if((running.isEmpty()||running=="wifi-status")&&!checkingStation.isEmpty()&&checkingStation==wireless["station_uuid"].toString()){
@@ -839,6 +1235,19 @@ public:
         });
         serviceTimeout.setSingleShot(true);
         connect(&serviceTimeout,&QTimer::timeout,&service,&QProcess::kill);
+        wirelessEntryRefresh.setSingleShot(true);
+        connect(&wirelessEntryRefresh,&QTimer::timeout,this,[this]{
+            if(!wirelessPages||!wirelessPages->isVisible())return;
+            // A slow transition can outlast the nominal duration. Do not
+            // invalidate its snapshots on the transition's finishing frame.
+            if(owner->findChild<QWidget *>("settingsTransition")){
+                wirelessEntryRefresh.start(38);
+                return;
+            }
+            wifiScanAge.invalidate();
+            if(!running.isEmpty())wifiRefreshQueued=true;
+            else wirelessRun("wifi-status");
+        });
         wifiScanRetry.setSingleShot(true);
         wifiScanRetry.setInterval(350);
         connect(&wifiScanRetry,&QTimer::timeout,this,[this]{requestNearbyScan();});
@@ -846,7 +1255,7 @@ public:
     ~ApplianceSettings() override {
         portalBrowser.disconnect(this);
         if(portalBrowser.state()!=QProcess::NotRunning){portalBrowser.terminate();portalBrowser.waitForFinished(3500);}
-        for(auto *process:{&service,&monitor,&portalCheck}){
+        for(auto *process:{&service,&monitor,&portalCheck,&aboutProbe}){
             process->disconnect(this);
             if(process->state()!=QProcess::NotRunning){process->kill();process->waitForFinished(500);}
         }
@@ -854,6 +1263,7 @@ public:
     bool formatDialogVisible()const{return formatDialog&&formatDialog->isVisible();}
     void setWebPairCode(const QString &code){webCode->setText(code.isEmpty()?"—":code);}
     void defaultWirelessOff(){wifiOffAttempts=3;applyWirelessDefault();}
+    void discardWifiSelection(){pendingWifiSelection.reset();}
     QList<QWidget*> wirelessSections(QWidget *ftp){
         using namespace TouchSettings;
         wifiState=details("正在检查无线接口…");wifiState->setTextFormat(Qt::PlainText);
@@ -870,10 +1280,11 @@ public:
             label->setTextInteractionFlags(Qt::TextSelectableByMouse);
         radio=new QCheckBox("无线网络",owner);radio->hide();
         hotspot=new QCheckBox("个人热点",owner);hotspot->hide();
-        radioSwitch=new Switch(radio);hotspotSwitch=new Switch(hotspot);
+        radioSwitch=new Switch(radio,Switch::Interaction::Request);
+        hotspotSwitch=new Switch(hotspot,Switch::Interaction::Request);
         radioSwitch->setEnabled(false);hotspotSwitch->setEnabled(false);
-        connect(radio,&QCheckBox::toggled,this,[this](bool on){if(!wirelessRun("wifi-radio",{{"enabled",on}}))syncWireless();});
-        connect(hotspot,&QCheckBox::toggled,this,[this](bool on){if(!wirelessRun(on?"hotspot-start":"hotspot-stop"))syncWireless();});
+        connect(radioSwitch,&QCheckBox::clicked,this,[this](bool checked){requestMode("station",!checked);});
+        connect(hotspotSwitch,&QCheckBox::clicked,this,[this](bool checked){requestMode("hotspot",!checked);});
         wifiScanButton=action("扫描附近网络");
         auto *manual=action("手动加入网络");
         knownWifiEntry=action("已知网络  ›");
@@ -881,26 +1292,24 @@ public:
         knownWifiEntry->setEnabled(false);
         connect(wifiScanButton,&QPushButton::clicked,this,[this]{wirelessRun("wifi-scan");});
         connect(manual,&QPushButton::clicked,this,[this]{connectWifi();});
-        wifiList=new TouchList;
+        wifiList=new TouchList(true);
+        wifiList->installEventFilter(this);
         wifiList->setObjectName("wirelessNetworks");
         wifiList->setIconSize(QSize(59,41));
         wifiList->hide();
         wifiList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         wifiList->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         connect(wifiList,&QListWidget::itemClicked,this,[this](QListWidgetItem *item){
-            const auto v=item->data(Qt::UserRole).toJsonObject();
-            const auto security=v["security"].toString();
-            const bool saved=v["saved"].toBool();
-            connectWifi(v["ssid"].toString(),saved?QString():v["bssid"].toString(),saved||security.isEmpty()||security=="--");
+            selectWifi(item->data(Qt::UserRole).toJsonObject(),false);
         });
-        knownWifiList=new TouchList;
+        knownWifiList=new TouchList(true);
+        knownWifiList->installEventFilter(this);
         knownWifiList->setObjectName("knownWirelessNetworks");
         knownWifiList->setIconSize(QSize(59,41));
         knownWifiList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         knownWifiList->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         connect(knownWifiList,&QListWidget::itemClicked,this,[this](QListWidgetItem *item){
-            const auto ssid=item->data(Qt::UserRole).toJsonObject()["ssid"].toString();
-            if(ssid!=wireless["connected_ssid"].toString())connectWifi(ssid,{},true);
+            selectWifi(item->data(Qt::UserRole).toJsonObject(),true);
         });
         auto *hotspotEntry=new QPushButton("个人热点");
         hotspotEntry->setObjectName("wirelessLink");
@@ -951,7 +1360,8 @@ public:
         manual->setObjectName("wirelessLink");manual->setMinimumHeight(92);
         rows->addWidget(manual);
         networkLayout->addWidget(networkRows);
-        wirelessPages=new QStackedWidget;
+        auto *pageStack=new CurrentPageStack;
+        wirelessPages=pageStack->pages();
         wirelessIndex=new QWidget;
         auto *indexLayout=new QVBoxLayout(wirelessIndex);
         indexLayout->setContentsMargins(0,0,0,0);indexLayout->setSpacing(18);
@@ -972,25 +1382,41 @@ public:
             auto *arrow=details("›");line->addWidget(arrow);
             for(auto *label:{value,arrow})label->setAttribute(Qt::WA_TransparentForMouseEvents);
             connect(entry,&QPushButton::clicked,this,[this]{editHotspot();});
+            hotspotEditors<<entry;
             return entry;
         };
         hotspotBand=new QComboBox(access);
         hotspotBand->setObjectName("hotspotBandModel");
         hotspotBand->addItem("2.4 GHz","2.4");hotspotBand->addItem("5 GHz","5");
         hotspotBand->setEnabled(false);hotspotBand->hide();
-        auto *bandWheel=new OptionWheel("热点频段",hotspotBand);
+        auto *bandWheel=hotspotBandWheel=new OptionWheel("热点频段",hotspotBand);
         bandWheel->setObjectName("settingsOptionWheel");
+        bandWheel->setEnabled(false);
         connect(hotspotBand,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
-            if(!syncingHotspotBand&&!wirelessRun("hotspot-save",{{"band",hotspotBand->itemData(index).toString()}}))
-                syncWireless();
+            if(!syncingHotspotBand&&!requestHotspotBand(hotspotBand->itemData(index).toString()))syncWireless();
         });
-        accessLayout->addWidget(section("个人热点",{row("允许设备加入",hotspotSwitch),
-            row("热点频段",bandWheel),editable("热点名称",hotspotName),editable("密码",hotspotPassword)}));
-        hotspotProgress=details({});
+        hotspotProgress=details("正在检查无线接口…");
         hotspotProgress->setObjectName("hotspotProgress");
-        hotspotProgress->hide();
-        accessLayout->addWidget(hotspotProgress);
-        auto *exclusiveHint=details("开启个人热点会断开 Wi-Fi，仅提供相册共享和本地控制。");
+        auto *hotspotStatus=new QWidget;
+        auto *statusLayout=new QVBoxLayout(hotspotStatus);
+        statusLayout->setContentsMargins(0,0,0,0);statusLayout->setSpacing(0);
+        statusLayout->addWidget(feedbackRow("状态",hotspotProgress,&hotspotMark));
+        hotspotMark->setObjectName("hotspotOperationMark");
+        hotspotFailure=new QWidget;
+        hotspotFailure->setObjectName("hotspotFailureCard");
+        auto *failureLayout=new QVBoxLayout(hotspotFailure);
+        failureLayout->setContentsMargins(26,0,22,12);
+        auto *failureHeading=new QLabel("热点操作失败");
+        failureHeading->setObjectName("cardHeading");
+        failureLayout->addWidget(failureHeading);
+        hotspotError=new ErrorDetails(hotspotFailure);
+        failureLayout->addWidget(hotspotError);
+        hotspotFailure->hide();
+        statusLayout->addWidget(hotspotFailure);
+        accessLayout->addWidget(section("个人热点",{row("允许设备加入",hotspotSwitch),hotspotStatus,
+            row("热点频段",bandWheel),editable("热点名称",hotspotName),editable("密码",hotspotPassword)}));
+        auto *exclusiveHint=hotspotCapabilityHint=details("开启个人热点会断开 Wi-Fi，仅提供相册共享和本地控制。");
+        exclusiveHint->setObjectName("hotspotCapabilityHint");
         exclusiveHint->setWordWrap(true);accessLayout->addWidget(exclusiveHint);
         auto *links=new QWidget;
         auto *linksLayout=new QHBoxLayout(links);linksLayout->setContentsMargins(0,0,22,0);linksLayout->setSpacing(22);
@@ -1011,7 +1437,7 @@ public:
         wirelessPages->addWidget(wirelessIndex);wirelessPages->addWidget(access);wirelessPages->addWidget(savedNetworks);
         auto *container=new QWidget;
         auto *layout=new QVBoxLayout(container);layout->setContentsMargins(0,0,0,0);layout->setSpacing(12);
-        layout->addWidget(wirelessFailure);layout->addWidget(wirelessPages);
+        layout->addWidget(wirelessFailure);layout->addWidget(pageStack);
         const auto navigate=[this](QWidget *page,bool animate=true){
             for(auto *w=wirelessPages->parentWidget();w;w=w->parentWidget()){
                 if(w->property("settingsTouchScroll").toBool()){
@@ -1024,6 +1450,7 @@ public:
         };
         connect(hotspotEntry,&QPushButton::clicked,access,[this,navigate,access]{
             navigate(access);requestControlQr();
+            if(running.isEmpty())run("wifi-status");else wifiRefreshQueued=true;
         });
         connect(back,&QPushButton::clicked,wirelessIndex,[this,navigate]{navigate(wirelessIndex);});
         connect(knownWifiEntry,&QPushButton::clicked,savedNetworks,[navigate,savedNetworks]{navigate(savedNetworks,false);});
@@ -1031,11 +1458,11 @@ public:
             navigate(wirelessIndex,false);
             if(!wifiScanAge.isValid())requestNearbyScan();
         });
-        auto *wirelessTimer=new QTimer(container);
+        auto *wirelessTimer=new QTimer(pageStack);
         connect(wirelessTimer,&QTimer::timeout,this,[this]{
-            if(!wirelessPages->isVisible()||wifiOffAttempts||!wireless["wifi_enabled"].toBool()||
+            if(!wirelessPages->isVisible()||wifiOffAttempts||wirelessEntryRefresh.isActive()||
                 !running.isEmpty()||QApplication::activeModalWidget())return;
-            if(wirelessPages->currentWidget()==wirelessIndex&&(!wifiScanAge.isValid()||wifiScanAge.elapsed()>=45000))
+            if(wireless["wifi_enabled"].toBool()&&wirelessPages->currentWidget()==wirelessIndex&&(!wifiScanAge.isValid()||wifiScanAge.elapsed()>=45000))
                 requestNearbyScan();
             else run("wifi-status");
         });
@@ -1097,7 +1524,8 @@ public:
             if(started)scanPackages->setEnabled(false);
         });
         updateFeedback=details("将 .bin 放入 SD 卡根目录或 updates 目录，再读取更新包");
-        auto *pages=new QStackedWidget;
+        auto *pageStack=new CurrentPageStack;
+        auto *pages=pageStack->pages();
         auto *index=new QWidget;
         auto *list=new QVBoxLayout(index);
         list->setContentsMargins(0,0,0,0);
@@ -1133,7 +1561,7 @@ public:
             connect(entry,&QPushButton::clicked,body,[=]{if(onOpen)onOpen();navigate(body);});
             connect(back,&QPushButton::clicked,index,[=]{navigate(index);});
         };
-        addPage("关于本机",aboutPage(),[this]{run("identity");});
+        addPage("关于本机",aboutPage(),[this]{startAboutProbe();});
         auto *clock=details();
         auto *editTime=new TouchAction("手动设置时间");
         sizeAction(editTime);
@@ -1178,7 +1606,7 @@ public:
             dialog->open();
         });
         list->addStretch();
-        return {pages};
+        return {pageStack};
     }
     QWidget *developerToggle() {
         auto *check=new QCheckBox("系统监控浮窗",owner);
@@ -1205,12 +1633,13 @@ public:
             row("显示校准系数",voltageFactor),row("校准状态",calibrationStatus),calibrationButton});
     }
     void selected(const QString &title) {
+        wirelessEntryRefresh.stop();
         if(title=="无线"){
-            wifiScanAge.invalidate();
-            if(!running.isEmpty())wifiRefreshQueued=true;
-            else wirelessRun("wifi-status");
+            // Leave the click path free to paint the destination pane before
+            // starting the helper or updating the network controls.
+            wirelessEntryRefresh.start(190);
         }
-        if(title=="系统")run("identity");
+        // System navigation must not synchronously probe hardware or start a duplicate reader.
     }
     void backStatus(const QJsonObject &device,bool connected) {
         const auto info=device["back_info"].toObject();
@@ -1243,7 +1672,11 @@ public:
         const auto status=[](const QJsonObject &v){return v["ready"].toBool()
             ?gigabytes(v["free_bytes"])+" 可用 / "+gigabytes(v["total_bytes"]):
              v["present"].toBool()?QString("未挂载"):QString("未检测到");};
-        storageState->setText("机内照片卷　"+status(in)+"\nSD 卡　"+status(sd));
+        const QString text="机内照片卷　"+status(in)+"\nSD 卡　"+status(sd);
+        if(storageState->text()!=text){
+            if(foregroundChanged)foregroundChanged(storageState);
+            storageState->setText(text);
+        }
         internalFormat->setEnabled(idle&&in["ready"].toBool());
         sdFormat->setEnabled(idle&&sd["present"].toBool());
         internalLogs->setEnabled(idle&&in["ready"].toBool());
@@ -1260,11 +1693,13 @@ public:
     }
     void storageResult(const QString &command,const QJsonObject &data) {
         if(command=="format-medium"){
+            if(foregroundChanged)foregroundChanged(storageFeedback);
             const bool ok=!data.contains("error");
             storageFeedback->setText(ok?"格式化完成":"格式化失败");
             if(formatDialog)formatDialog->finish(ok,data["error"].toString(storageFeedback->text()));
         }
         if(command=="export-logs"){
+            if(foregroundChanged)foregroundChanged(logFeedback);
             const bool failed=data.contains("error");
             const auto path=DisplayPaths::file(data["log_path"].toString());
             logFeedback->setText(failed?"日志导出失败":path.isEmpty()?"日志已导出":"日志已导出\n"+path);
@@ -1272,6 +1707,7 @@ public:
             logMark->setState(failed?TouchSettings::StatusMark::Failure:TouchSettings::StatusMark::Success);
         }
         if(command=="update-packages"){
+            if(foregroundChanged)foregroundChanged(updateFeedback);
             packages->clear();
             const bool light=TouchSettings::lightTheme(owner);
             packages->setStyleSheet(QString("QListWidget{background:transparent;border:0} "

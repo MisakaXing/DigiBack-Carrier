@@ -19,6 +19,9 @@ public:
         const QPixmap frame(image);
         if(!frame.isNull())new BootSplash(home,frame);
     }
+    static void releaseForBatteryWarning(QWidget *warning){
+        if(waitingForHandoff())warning->installEventFilter(new WarningHandoff(warning));
+    }
 protected:
     bool eventFilter(QObject *object,QEvent *event)override{
         if(object==parentWidget()&&event->type()==QEvent::Resize)setGeometry(parentWidget()->rect());
@@ -48,7 +51,29 @@ protected:
         }
     }
 private:
+    class WarningHandoff final : public QObject {
+    public:
+        explicit WarningHandoff(QWidget *warning):QObject(warning){}
+    protected:
+        bool eventFilter(QObject *warning,QEvent *event)override{
+            if(event->type()==QEvent::Paint){
+                warning->removeEventFilter(this);
+                // Let Qt flush the warning's first frame before the X11 splash leaves.
+                QTimer::singleShot(80,this,[this]{
+                    markReady();
+                    qInfo("boot_splash_battery_warning_frame_ready");
+                    deleteLater();
+                });
+            }
+            return false;
+        }
+    };
     static QString runtime(const QString &name){return QString("/run/phaseone-boot-splash/")+name;}
+    static bool waitingForHandoff(){return QFile::exists(runtime("x11-ready"))&&!QFile::exists(runtime("home-ready"));}
+    static void markReady(){
+        QFile ready(runtime("home-ready"));
+        if(ready.open(QIODevice::WriteOnly))ready.close();
+    }
     BootSplash(QWidget *home,QPixmap image):QWidget(home),frame(std::move(image)){
         setObjectName("bootSplash");
         setGeometry(home->rect());
@@ -67,8 +92,7 @@ private:
         raise();
     }
     void handoff(){
-        QFile ready(runtime("home-ready"));
-        if(ready.open(QIODevice::WriteOnly))ready.close();
+        markReady();
         qInfo("boot_splash_home_frame_ready");
         QTimer::singleShot(110,this,[this]{
             auto *opacity=new QGraphicsOpacityEffect(this);

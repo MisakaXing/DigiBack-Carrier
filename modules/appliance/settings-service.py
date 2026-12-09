@@ -25,15 +25,20 @@ OLD_HOTSPOT_SSIDS = {"DigiBack_Receiver", DEFAULT_HOTSPOT_SSID}
 HOTSPOT_UUID = "978ac455-5c99-48bb-8f5f-71d357ec1f26"
 SHARE_HOSTNAME = "db.link"
 DEFAULT_HOTSPOT_CHANNEL = ("bg", 6)
-HOTSPOT_BANDS = {"2.4": ("bg", 6), "5": ("a", 44)}
+HOTSPOT_BANDS = {"2.4": "bg", "5": "a"}
+HOTSPOT_CHANNEL_ORDER = {"bg": (6, 1, 11), "a": (36, 40, 44, 48)}
+HOTSPOT_LAST_CHANNEL_KEY = "digiback.last-hotspot-channel"
+HOTSPOT_SETTINGS_LOCKED = "个人热点正在运行，请关闭热点后再修改设置"
 HOTSPOT_RADIO_PROFILE = Path("/etc/phaseone/hotspot-radio.json")
 NET_DEVICES = Path("/sys/class/net")
+BLOCK_DEVICES = Path("/sys/class/block")
 WIFI_LOCK = Path("/run/phaseone-wifi-settings.lock")
 WIFI_INTENT = Path("/run/phaseone-wifi-station")
 HOTSPOT_INTERFACE = Path("/run/phaseone-hotspot-interface")
 HOTSPOT_DNS_CONF = Path("/etc/NetworkManager/dnsmasq-shared.d/digiback-share.conf")
 PROFILES = Path("/etc/NetworkManager/system-connections")
 RELEASE_MANIFEST = Path("/userdata/phaseone/app/current/manifest.json")
+EXTERNAL_WIFI_STATUS = "无线接口已有其他连接，无法确认其模式；未更改连接"
 
 
 def read(path):
@@ -83,19 +88,34 @@ def factory_hotspot_ssid(serial):
 
 
 def wireless_identity():
-    for iface in sorted(Path("/sys/class/net").iterdir() if Path("/sys/class/net").is_dir() else []):
+    base = {"model": "Realtek RTL8812CU", "usb_id": ":".join(WIFI_USB)}
+    # Match the board module itself, not a secondary unrelated USB adapter.
+    # A randomized interface MAC does not make the underlying driver disappear.
+    try:
+        interfaces = sorted(NET_DEVICES.iterdir())
+    except OSError:
+        return {"hardware_status": "无法读取无线硬件状态", "hardware_state": "unknown"}
+    seen = False
+    for iface in interfaces:
         if not (iface / "phy80211").exists():
             continue
-        device = (iface / "device").resolve()
+        try:
+            device = (iface / "device").resolve()
+        except (OSError, RuntimeError):
+            continue
         if (read(device.parent / "idVendor"), read(device.parent / "idProduct")) != WIFI_USB:
             continue
+        seen = True
         mac = read(iface / "address")
-        if read(iface / "addr_assign_type") != "0" or not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
-            continue
-        return {"model": "Realtek RTL8812CU", "mac_address": mac.upper(), "usb_id": ":".join(WIFI_USB)}
+        if read(iface / "addr_assign_type") == "0" and re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+            return {**base, "hardware_state": "present", "hardware_status": "已识别无线接口", "mac_address": mac.upper()}
+    if seen:
+        return {**base, "hardware_state": "present", "hardware_status": "已识别无线接口"}
     if usb_detected():
-        return {"model": "Realtek RTL8812CU", "usb_id": ":".join(WIFI_USB)}
-    return {}
+        return {**base, "hardware_state": "no_interface", "hardware_status": "USB 已识别，内核未提供无线接口"}
+    if not Path("/sys/bus/usb/devices").is_dir():
+        return {"hardware_status": "无法读取无线硬件状态", "hardware_state": "unknown"}
+    return {"hardware_state": "not_detected", "hardware_status": "未检测到无线模块"}
 
 
 def memory():
@@ -115,14 +135,28 @@ def memory():
     }
 
 
-def emmc_capacity():
-    for device in sorted(Path("/sys/class/block").glob("mmcblk*")):
-        if not re.fullmatch(r"mmcblk\d+", device.name) or read(device / "device/type") != "MMC":
-            continue
-        sectors = integer(read(device / "size"))
-        if sectors:
-            return sectors * 512
-    return None
+def emmc_identity():
+    devices = [device for device in BLOCK_DEVICES.glob("mmcblk*")
+               if re.fullmatch(r"mmcblk\d+", device.name) and read(device / "device/type") == "MMC"
+               and read(device / "removable") != "1"]
+    if len(devices) != 1:
+        return None, {}
+
+    device = devices[0]
+    card = device / "device"
+    sectors = integer(read(device / "size"))
+    # EXT_CSD reports wear in 10% bands. Use the higher valid wear code of A and B.
+    wear = [int(code, 16) for code in read(card / "life_time").split()[:2]
+            if re.fullmatch(r"0x[0-9a-fA-F]{2}", code)]
+    level = max((code for code in wear if 1 <= code <= 0x0b), default=0)
+    remaining = [100 - level * 10, 110 - level * 10] if 1 <= level <= 0x0a else None
+    reserve = {"0x01": "normal", "0x02": "warning", "0x03": "urgent"}
+    return sectors * 512 if sectors and sectors > 0 else None, {
+        "model": read(card / "name") or None,
+        "remaining_percent": remaining,
+        "life_exceeded": level == 0x0b,
+        "reserve_state": reserve.get(read(card / "pre_eol_info")),
+    }
 
 
 def identity():
@@ -142,24 +176,29 @@ def identity():
     except (AttributeError, ValueError):
         release = None
     serial = device_serial()
-    wireless = wireless_identity()
-    connection = active_wifi_connection()
-    if connection is not None:
-        wireless["connection"] = connection
-    return {
+    storage_capacity, emmc = emmc_identity()
+    snapshot = {
         "serial_number": serial,
         "chip_id_source": "rockchip-otp" if serial else None,
-        "wireless": wireless,
         "cpu": cpu,
         "cpu_cores": os.cpu_count(),
         "memory_total_bytes": memory()["memory_total_bytes"],
-        "storage_total_bytes": emmc_capacity(),
+        "storage_total_bytes": storage_capacity,
+        "emmc": emmc,
         "os_version": os_release.get("PRETTY_NAME") or platform.system(),
         "app_version": release,
         "kernel_version": platform.release(),
         "board_model": read("/sys/firmware/devicetree/base/model") or None,
         "hotspot_default_ssid": factory_hotspot_ssid(serial),
     }
+    if os.environ.get("PHASEONE_IDENTITY_STREAM") == "1":
+        print(json.dumps(snapshot, ensure_ascii=False), flush=True)
+    wireless = wireless_identity()
+    connection = active_wifi_connection()
+    if connection is not None:
+        wireless["connection"] = connection
+    snapshot["wireless"] = wireless
+    return snapshot
 
 
 def cpu_ticks():
@@ -341,6 +380,72 @@ def known_wifi_networks():
     return sorted(networks, key=lambda network: network["ssid"].casefold())
 
 
+def iw_info(*args):
+    return subprocess.run(
+        ["iw", *args, "info"], timeout=3, capture_output=True, text=True,
+        errors="replace", check=True, env={**os.environ, "LC_ALL": "C"},
+    ).stdout
+
+
+def phy_ap_support(info):
+    block = re.search(r"(?m)^[ \t]*Supported interface modes:[^\n]*\n((?:[ \t]+\*[^\n]+(?:\n|$))+)", info)
+    if block:
+        return bool(re.search(r"(?m)^[ \t]*\*[ \t]+AP[ \t]*$", block[1]))
+    return None
+
+
+def hotspot_capability(interface, live, radio_enabled):
+    """AP support is a capability of the selected PHY, not its current role."""
+    if live:
+        return "supported"
+    try:
+        reported = nmcli("-g", "WIFI-PROPERTIES.AP", "device", "show", interface).strip().lower()
+    except RuntimeError:
+        reported = ""
+    if reported == "yes":
+        return "supported"
+    # Some drivers publish incomplete NM capabilities in station/off mode.
+    # Never borrow a different adapter's capability, or use monitor/AP-VLAN as AP.
+    phy = read(NET_DEVICES / interface / "phy80211/name")
+    if re.fullmatch(r"phy[0-9]+", phy):
+        try:
+            supported = phy_ap_support(iw_info("phy", phy))
+            if supported is not None:
+                return "supported" if supported else "unsupported"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if reported == "no" and radio_enabled:
+        return "unsupported"
+    # Preserve unknown rather than publishing a fabricated negative capability.
+    return "unknown"
+
+
+def wireless_mode(status):
+    return "external" if status.get("role_unverified") else "hotspot" if status.get("hotspot_active") else "station" if status.get("wifi_enabled") else "off"
+
+
+def wifi_device_rows():
+    rows = nmcli("-t", "-f", "DEVICE,TYPE,STATE", "device", "status").splitlines()
+    return [row for line in rows if len(row := terse_fields(line)) == 3 and row[1] == "wifi"]
+
+
+def external_wifi_role(devices, active):
+    for device, _, state in devices:
+        profile = active.get(device)
+        if state == "connected (externally)" or (state == "unmanaged" and profile):
+            return True
+        if state != "connected" or not profile or profile == HOTSPOT_UUID:
+            continue
+        try:
+            mode = nmcli("-g", "802-11-wireless.mode", "connection", "show", "uuid", profile).strip().lower()
+        except RuntimeError:
+            return True
+        # NetworkManager assumes infrastructure when the mode is blank.
+        if mode not in ("", "infrastructure"):
+            return True
+    return False
+
+
 def wifi_status(rescan=False):
     serial = device_serial()
     default_name = factory_hotspot_ssid(serial)
@@ -371,24 +476,43 @@ def wifi_status(rescan=False):
             result["hotspot_password"] = serial if saved_password == chip_id_base36() else saved_password
         except (RuntimeError, ValueError):
             pass
-    result["radio_enabled"] = nmcli("radio", "wifi") == "enabled"
+    def unavailable(kind, reason):
+        result.update(hardware_fault=kind, status=reason, wifi_enabled=False,
+                      hotspot_active=False, hotspot_supported=False)
+        return result
+
+    try:
+        result["radio_enabled"] = nmcli("radio", "wifi") == "enabled"
+        devices = wifi_device_rows()
+        active = active_connections() if devices else {}
+    except (OSError, RuntimeError):
+        return unavailable("management", "无法读取无线管理服务状态，请检查 NetworkManager")
     station_intent = read(WIFI_INTENT)
     result["wifi_enabled"] = result["radio_enabled"] and station_intent != "off"
-    devices = [terse_fields(line) for line in nmcli("-t", "-f", "DEVICE,TYPE,STATE", "device", "status").splitlines()]
-    wifi = sorted((row for row in devices if len(row) == 3 and row[1] == "wifi"),
-                  key=lambda row: (row[0] != "wlan0", row[0]))
+    # Prefer an available managed adapter over an unavailable secondary VIF.
+    wifi = sorted((row for row in devices if row[2] not in ("unmanaged", "connected (externally)")),
+                  key=lambda row: (row[2] == "unavailable", row[0] != "wlan0", row[0]))
     result["wifi_devices"] = [row[0] for row in wifi]
+    if external_wifi_role(devices, active):
+        result.update(role_unverified=True, wifi_enabled=False, status=EXTERNAL_WIFI_STATUS)
     if not wifi:
-        result["status"] = ("已识别 RTL8812CU USB 设备，内核尚未提供无线接口"
-                            if result["usb_detected"] else "未检测到无线网卡")
-        return result
-    active = active_connections()
+        if result.get("role_unverified"):
+            return result
+        if devices:
+            return unavailable("unmanaged", "无线接口未受 NetworkManager 管理")
+        if result["usb_detected"]:
+            return unavailable("no_interface", "已识别无线 USB 模块，内核尚未提供可管理的无线接口")
+        return unavailable("not_detected", "未检测到可用无线网卡，请检查模块连接")
     live_ap = next((row[0] for row in wifi if active.get(row[0]) == HOTSPOT_UUID), None)
     selected = live_ap or next((row[0] for row in wifi if row[0] in active), wifi[0][0])
     interface, _, state = next(row for row in wifi if row[0] == selected)
     result["interface"] = interface
     result["device_state"] = state
-    result["hotspot_supported"] = nmcli("-g", "WIFI-PROPERTIES.AP", "device", "show", interface) == "yes"
+    if state == "unavailable" and result["radio_enabled"] and not live_ap and not result.get("role_unverified"):
+        return unavailable("unavailable", "无线接口当前不可用，请检查驱动、射频开关和设备连接")
+    capability = hotspot_capability(interface, live_ap is not None, result["radio_enabled"])
+    result["hotspot_capability"] = capability
+    result["hotspot_supported"] = capability == "supported"
     if live_ap:
         result["wifi_enabled"] = False
         result["hotspot_active"] = True
@@ -399,11 +523,16 @@ def wifi_status(rescan=False):
             result["hotspot_address"] = str(address)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             pass
+    elif not result.get("role_unverified") and result["radio_enabled"] and state == "connected" and active.get(interface):
+        # A verified station association wins over an obsolete intent file.
+        result["wifi_enabled"] = True
+    if result.get("role_unverified"):
+        return result
     if live_ap:
         result["status"] = "个人热点已开启"
     elif not result["wifi_enabled"]:
         result["status"] = "Wi-Fi 已关闭"
-    elif state in ("unavailable", "unmanaged"):
+    elif state == "unavailable":
         result["status"] = "无线接口当前不可用"
     else:
         if active.get(interface) and state == "connected":
@@ -458,30 +587,125 @@ def hotspot_radio_profile():
     if not isinstance(profile, dict):
         raise ValueError("热点无线配置无效")
     mode, band, channel = (profile.get(key) for key in ("security", "band", "channel"))
-    if (mode not in ("wpa-psk", "sae") or type(channel) is not int or
-            not ((band == "bg" and 1 <= channel <= 13) or
-                 (band == "a" and channel in (36, 40, 44, 48, 149, 153, 157, 161, 165)))):
+    if mode not in ("wpa-psk", "sae") or not valid_hotspot_channel(band, channel):
         raise ValueError("热点无线配置的认证方式或信道无效")
     return mode, (band, channel)
 
 
-def configured_hotspot_channel(default):
+def valid_hotspot_channel(band, channel):
+    return type(channel) is int and (
+        (band == "bg" and 1 <= channel <= 13) or (band == "a" and 1 <= channel < 185)
+    )
+
+
+def saved_hotspot_channels():
     profile = configparser.ConfigParser(interpolation=None)
     with contextlib.suppress(configparser.Error):
         profile.read_string(read(profile_path(HOTSPOT_UUID)))
         band = profile.get("wifi", "band", fallback="")
-        for channel in HOTSPOT_BANDS.values():
-            if channel[0] == band:
-                return default if default[0] == band else channel
-    return default
+        if band in HOTSPOT_BANDS.values():
+            channel = integer(profile.get("wifi", "channel", fallback=""))
+            if valid_hotspot_channel(band, channel):
+                return (band, channel), (band, channel)
+            # An inactive band edit can leave the last successful channel in
+            # a different band. Keep it in the same NetworkManager profile.
+            last_band, _, number = profile.get("user", HOTSPOT_LAST_CHANNEL_KEY, fallback="").partition(":")
+            last_channel = integer(number)
+            last = (last_band, last_channel) if valid_hotspot_channel(last_band, last_channel) else None
+            return (band, None), last
+    return None, None
 
 
-def hotspot_keyfile(status, data):
+def configured_hotspot_channel(default, band=None):
+    configured, last = saved_hotspot_channels()
+    band = band or (configured or default)[0]
+    if last and last[0] == band:
+        return last
+    return default if default[0] == band else (band, None)
+
+
+def hotspot_configuration(data):
     mode, default_channel = hotspot_radio_profile()
     band = data.get("band")
     if "band" in data and (not isinstance(band, str) or band not in HOTSPOT_BANDS):
         raise ValueError("热点频段无效")
-    channel = HOTSPOT_BANDS[band] if band else configured_hotspot_channel(default_channel)
+    return mode, configured_hotspot_channel(default_channel, HOTSPOT_BANDS.get(band))
+
+
+def eligible_hotspot_channels(info, band):
+    # Read only entries under "Frequencies:", including their indented continuation lines.
+    lines = info.expandtabs().splitlines()
+    entries = {}
+    section_indent = None
+    entry_channel = None
+    for line in lines:
+        text = line.strip()
+        if not text:
+            continue
+        indent = len(line) - len(line.lstrip())
+        if text == "Frequencies:":
+            section_indent = indent
+            entry_channel = None
+            continue
+        if section_indent is None or indent <= section_indent:
+            section_indent = None
+            continue
+        if text.startswith("*"):
+            entry_channel = None
+            entry = re.fullmatch(r"\*\s+(\d+) MHz\s+\[(\d+)\](.*)", text)
+            if entry:
+                frequency, channel = map(int, entry.group(1, 2))
+                expected = (2407 if band == "bg" else 5000) + 5 * channel
+                if frequency == expected and valid_hotspot_channel(band, channel):
+                    entry_channel = channel
+                    entries.setdefault(channel, []).append(entry[3])
+        elif entry_channel is not None:
+            entries[entry_channel][-1] += " " + text
+    restricted = re.compile(
+        r"\b(?:disabled|no[\s-]+(?:ir|20[\s-]*mhz)|passive|radar|dfs|"
+        r"indoor[\s-]+only|only[\s-]+indoor)\b", re.I,
+    )
+    return {channel for channel, flags in entries.items()
+            if not any(restricted.search(record) for record in flags)}
+
+
+def hotspot_channel_label(channel):
+    band, number = channel
+    label = "2.4 GHz" if band == "bg" else "5 GHz"
+    return f"{label} 信道 {number}" if number is not None else f"{label}（未指定信道）"
+
+
+def select_hotspot_channel(interface, requested, *, exact=False):
+    band, preferred = requested
+    label = hotspot_channel_label(requested)
+    try:
+        phy = read(NET_DEVICES / interface / "phy80211/name")
+        if not re.fullmatch(r"phy[0-9]+", phy):
+            match = re.search(r"(?m)^[ \t]*wiphy[ \t]+([0-9]+)[ \t]*$", iw_info("dev", interface))
+            if not match:
+                raise RuntimeError(f"{label}：无法识别当前无线接口的 PHY")
+            phy = f"phy{match[1]}"
+        info = iw_info("phy", phy)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"{label}：查询无线网卡信道超时") from None
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError(f"{label}：无法读取当前无线网卡的信道信息") from None
+    if phy_ap_support(info) is False:
+        raise RuntimeError(f"{label}：当前无线网卡不支持热点模式")
+    eligible = eligible_hotspot_channels(info, band)
+    if preferred in eligible:
+        return requested
+    if not exact:
+        for channel in HOTSPOT_CHANNEL_ORDER[band]:
+            if channel in eligible:
+                return band, channel
+        if eligible:
+            return band, min(eligible)
+    reason = "该信道当前不可用于热点" if exact else "当前无线网卡在该频段没有确认可用的 20 MHz 热点信道"
+    raise RuntimeError(f"{label}：{reason}")
+
+
+def hotspot_keyfile(status, data, mode, channel):
     ssid, password = hotspot_credentials(data, status, mode)
     return keyfile(HOTSPOT_UUID, ssid, mode, validate_password(password or hotspot_password(), mode),
                    hotspot=True, ap_channel=channel)
@@ -498,7 +722,9 @@ def keyfile(profile, ssid, mode, password, hotspot, hidden=False, ap_channel=Non
     ]
     if hotspot:
         band, channel = ap_channel or DEFAULT_HOTSPOT_CHANNEL
-        lines += [f"band={band}", f"channel={channel}"]
+        lines.append(f"band={band}")
+        if channel is not None:
+            lines.append(f"channel={channel}")
     if hidden:
         lines += ["hidden=true"]
     if mode:
@@ -537,6 +763,84 @@ def configure_hotspot_dns(interface):
     return True
 
 
+class HotspotDriverError(RuntimeError):
+    pass
+
+
+def _driver_error_for_line(interface, raw):
+    # Avoid forwarding SSIDs, MACs, passwords or untrusted free-form driver text.
+    # AP-DISABLED alone can be emitted during an intentional reconfiguration.
+    marker = f"{interface}: "
+    line = raw.strip()
+    if not line.startswith(marker):
+        return None
+    msg = line[len(marker):].lower()
+    if msg.startswith("failed to start ap functionality"):
+        return "无线驱动拒绝启动热点"
+    if msg.startswith("failed to set beacon"):
+        return "无线驱动无法发送热点信标"
+    if msg.startswith("could not generate wpa ie"):
+        return "无线驱动无法生成热点加密参数"
+    if msg.startswith(("frequency not allowed", "frequency is not allowed",
+                       "configured channel (")) and ("not allowed" in msg or "not in" in msg):
+        return "所选信道不允许启动热点"
+    return None
+
+
+@contextlib.contextmanager
+def hotspot_driver_feedback(interface):
+    """Early UI feedback while NetworkManager completes/rolls back activation.
+
+    The journal is optional; never substitute another interface's event or an
+    old failure from a previous attempt. The normal bounded nmcli/rollback path
+    remains authoritative; no credentials or journal text cross the UI pipe.
+    """
+    import threading
+    holder = []
+    watcher = None
+    reader = None
+    # Epoch with microseconds: journalctl relative "-n0 -f" alone could miss
+    # an immediate error before it has subscribed.
+    start = str(time.time_ns() // 1000)
+    since = "@" + start[:-6] + "." + start[-6:]
+    try:
+        watcher = subprocess.Popen(
+            ["journalctl", "-b", "--no-pager", "-u", "wpa_supplicant.service",
+             "--since", since, "--follow", "--no-tail", "-o", "cat"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            errors="replace", env={**os.environ, "LC_ALL": "C"}, bufsize=1)
+    except (OSError, ValueError):
+        pass
+    if watcher is not None:
+        def consume():
+            try:
+                for raw in watcher.stdout:
+                    reason = _driver_error_for_line(interface, raw)
+                    if reason is not None:
+                        holder.append(reason)
+                        print(json.dumps({"event": "hotspot-driver-error", "error": reason},
+                                         ensure_ascii=False), file=sys.stderr, flush=True)
+                        break
+            except (OSError, ValueError):
+                pass
+        reader = threading.Thread(target=consume, daemon=True)
+        reader.start()
+    try:
+        yield holder
+    finally:
+        if watcher is not None:
+            if watcher.poll() is None:
+                watcher.terminate()
+            try:
+                watcher.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                watcher.kill()
+                watcher.wait()
+            if reader is not None:
+                reader.join(timeout=1)
+            watcher.stdout.close()
+
+
 def activate_profile(profile, interface, content=None, bssid=""):
     path = profile_path(profile)
     previous = path.read_bytes() if content is not None and path.is_file() else None
@@ -546,8 +850,15 @@ def activate_profile(profile, interface, content=None, bssid=""):
     try:
         if content is not None:
             nmcli("connection", "load", str(path))
-        nmcli("connection", "up", "uuid", profile, "ifname", interface,
-              *(["ap", bssid] if bssid else []), wait=25)
+        feedback = hotspot_driver_feedback(interface) if profile == HOTSPOT_UUID else contextlib.nullcontext([])
+        with feedback as driver_errors:
+            try:
+                nmcli("connection", "up", "uuid", profile, "ifname", interface,
+                      *(["ap", bssid] if bssid else []), wait=25)
+            except (OSError, RuntimeError):
+                if driver_errors:
+                    raise HotspotDriverError(driver_errors[0]) from None
+                raise
     except (OSError, RuntimeError) as activation_error:
         try:
             if content is not None and previous is None:
@@ -556,8 +867,13 @@ def activate_profile(profile, interface, content=None, bssid=""):
             elif previous is not None:
                 write_profile(path, previous)
                 nmcli("connection", "load", str(path))
-            if old_active and active_connections().get(interface) != old_active:
-                nmcli("connection", "up", "uuid", old_active, "ifname", interface, wait=12)
+            # The hotspot transaction restores an old AP only after rechecking its channel.
+            if old_active and (old_active != HOTSPOT_UUID or profile != HOTSPOT_UUID):
+                if active_connections().get(interface) != old_active:
+                    if old_active == HOTSPOT_UUID:
+                        restore_hotspot(interface)
+                    else:
+                        nmcli("connection", "up", "uuid", old_active, "ifname", interface, wait=12)
         except (OSError, RuntimeError):
             raise RuntimeError(f"{activation_error}；恢复原无线连接失败") from None
         raise
@@ -631,7 +947,10 @@ def hotspot_credentials(data, status, mode="wpa-psk"):
 
 def hotspot_password():
     # Called locally for the physical share dialog only.
-    saved = nmcli("--show-secrets","-g","802-11-wireless-security.psk","connection","show","uuid",HOTSPOT_UUID)
+    try:
+        saved = nmcli("--show-secrets", "-g", "802-11-wireless-security.psk", "connection", "show", "uuid", HOTSPOT_UUID)
+    except (OSError, RuntimeError):
+        raise RuntimeError("无法读取已保存的热点密码，请重新输入") from None
     return validate_password(saved, "wpa-psk")
 
 
@@ -672,33 +991,133 @@ def pause_wifi_for_hotspot(status):
         time.sleep(2)
 
 
-def hotspot_start(status, data):
-    interface = status["interface"]
-    if not interface or not status["hotspot_supported"]:
-        raise RuntimeError("当前无线网卡未提供热点模式")
-    active = status["hotspot_active"]
-    content = None if active and not data else hotspot_keyfile(status, data)
-    station = active_connections().get(interface) if status["wifi_enabled"] else None
+def restore_hotspot(interface):
+    # Rollback restores the original profile as-is, so require its exact channel.
+    channel, _ = saved_hotspot_channels()
+    if channel is None or channel[1] is None:
+        raise RuntimeError("无法确认原热点信道")
+    select_hotspot_channel(interface, channel, exact=True)
     try:
-        pause_wifi_for_hotspot(status)
-        radio_on()
-        wait_for_device(interface)
-        dns_changed = configure_hotspot_dns(interface)
-        if content is not None or dns_changed:
-            activate_profile(HOTSPOT_UUID, interface, content)
-        write_profile(WIFI_INTENT, b"off")
-    except (OSError, RuntimeError, ValueError) as error:
+        nmcli("connection", "load", str(profile_path(HOTSPOT_UUID)))
+        nmcli("connection", "up", "uuid", HOTSPOT_UUID, "ifname", interface, wait=14)
+    except (OSError, RuntimeError):
+        raise RuntimeError(f"{hotspot_channel_label(channel)}：恢复原热点失败") from None
+
+
+def hotspot_start(status, data):
+    if status.get("hotspot_active"):
+        if data:
+            raise RuntimeError(HOTSPOT_SETTINGS_LOCKED)
+        # The web service may restart while AP is already running. Recover its
+        # binding marker if necessary, without touching the radio or channel.
+        if status.get("hotspot_interface") and read(HOTSPOT_INTERFACE) != status["hotspot_interface"]:
+            return publish_hotspot(status)
+        return status
+    interface = status["interface"]
+    if not interface or (not status["hotspot_supported"] and status.get("hotspot_capability") != "unknown"):
+        raise RuntimeError("当前无线网卡未提供热点模式")
+    mode, requested = hotspot_configuration(data)
+    channel = select_hotspot_channel(interface, requested)
+    label = hotspot_channel_label(channel)
+    content = hotspot_keyfile(status, data, mode, channel)
+    devices = list(status["wifi_devices"])
+    autoconnect = {}
+    try:
+        before = active_connections()
+        for device in devices:
+            # Do not start a disruptive operation without knowing how to undo it.
+            value = nmcli("-g", "GENERAL.AUTOCONNECT", "device", "show", device).strip().lower()
+            if value not in ("yes", "no"):
+                raise RuntimeError
+            autoconnect[device] = value
+    except (OSError, RuntimeError):
+        raise RuntimeError(f"{label}：无法读取原无线连接或自动连接设置；原连接未更改") from None
+    def snapshot(path):
         try:
-            if not status["radio_enabled"]:
-                nmcli("radio", "wifi", "off")
-            elif status["wifi_enabled"]:
-                if station and active_connections().get(interface) != station:
-                    nmcli("connection", "up", "uuid", station, "ifname", interface, wait=14)
-                nmcli("device", "set", interface, "autoconnect", "yes")
-        except (OSError, RuntimeError) as rollback:
-            raise RuntimeError(f"{error}；恢复 Wi-Fi 失败：{rollback}") from None
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+    ap_path = profile_path(HOTSPOT_UUID)
+    old_files = {path: snapshot(path) for path in (WIFI_INTENT, HOTSPOT_DNS_CONF, ap_path)}
+    activation_attempted = False
+    try:
+        try:
+            pause_wifi_for_hotspot(status)
+            radio_on()
+            wait_for_device(interface)
+        except (OSError, RuntimeError):
+            raise RuntimeError(f"{label}：无线网卡未能准备好启动热点") from None
+        configure_hotspot_dns(interface)
+        # Eligibility can change as the radio comes up or leaves station mode.
+        # Recheck the original preference, even if preflight needed a fallback.
+        final_channel = select_hotspot_channel(interface, requested)
+        if final_channel != channel:
+            label = hotspot_channel_label(final_channel)
+            content = hotspot_keyfile(status, data, mode, final_channel)
+        activation_attempted = True
+        try:
+            activate_profile(HOTSPOT_UUID, interface, content)
+        except (OSError, RuntimeError) as error:
+            detail = str(error).lower()
+            if isinstance(error, HotspotDriverError):
+                reason = str(error)
+            elif re.search(r"超时|timed out|timeout|time-out", detail):
+                reason = "启动热点超时"
+            elif re.search(r"\b(?:channel|frequency|frequencies|regulatory)\b", detail):
+                reason = "无线驱动拒绝使用该信道启动热点"
+            else:
+                reason = "无线驱动或 NetworkManager 无法启动热点"
+            raise RuntimeError(f"{label}：{reason}") from None
+        write_profile(WIFI_INTENT, b"off")
+        try:
+            actual = wifi_status()
+        except (OSError, RuntimeError):
+            raise RuntimeError(f"{label}：无法确认热点是否已启动") from None
+        if actual.get("hotspot_interface") != interface or not actual.get("hotspot_active") or actual.get("wifi_enabled"):
+            raise RuntimeError(f"{label}：未检测到已启动的个人热点")
+        return publish_hotspot(actual)
+    except (OSError, RuntimeError, ValueError) as error:
+        rollback_failed = False
+        def restore(fn, *args, **kwargs):
+            nonlocal rollback_failed
+            try:
+                return fn(*args, **kwargs)
+            except (OSError, RuntimeError, ValueError):
+                rollback_failed = True
+        now = restore(active_connections)
+        now = now if isinstance(now, dict) else {}
+        if now.get(interface) == HOTSPOT_UUID and before.get(interface) != HOTSPOT_UUID:
+            restore(nmcli, "connection", "down", "uuid", HOTSPOT_UUID)
+        for path, previous in old_files.items():
+            try:
+                if snapshot(path) == previous:
+                    continue
+                if previous is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    write_profile(path, previous)
+                if path == ap_path:
+                    if previous is None:
+                        nmcli("connection", "reload")
+                    else:
+                        nmcli("connection", "load", str(path))
+            except (OSError, RuntimeError, ValueError):
+                rollback_failed = True
+        if not status["radio_enabled"]:
+            restore(nmcli, "radio", "wifi", "off")
+        else:
+            for device in devices:
+                old = before.get(device)
+                if old == HOTSPOT_UUID:
+                    if now.get(device) != old or activation_attempted:
+                        restore(restore_hotspot, device)
+                elif old and now.get(device) != old:
+                    restore(nmcli, "connection", "up", "uuid", old, "ifname", device, wait=14)
+        for device, value in autoconnect.items():
+            restore(nmcli, "device", "set", device, "autoconnect", value)
+        if rollback_failed:
+            raise RuntimeError(f"{error}；恢复原无线状态未完成，请检查无线设置") from None
         raise
-    return publish_hotspot(wifi_status())
 
 
 def wifi_enable(status):
@@ -715,11 +1134,11 @@ def wifi_enable(status):
         try:
             if live:
                 nmcli("device", "set", interface, "autoconnect", "no")
-                activate_profile(HOTSPOT_UUID, interface)
+                restore_hotspot(interface)
             elif not status["radio_enabled"]:
                 nmcli("radio", "wifi", "off")
-        except (OSError, RuntimeError) as rollback:
-            raise RuntimeError(f"{error}；恢复原无线模式失败：{rollback}") from None
+        except (OSError, RuntimeError):
+            raise RuntimeError(f"{error}；恢复原无线模式失败") from None
         raise
 
 
@@ -730,10 +1149,23 @@ def wifi_action(action, data):
         except BlockingIOError:
             raise RuntimeError("无线设置正在应用") from None
         if action == "wifi-off-all":
+            devices = wifi_device_rows()
+            if devices and external_wifi_role(devices, active_connections()):
+                raise RuntimeError(EXTERNAL_WIFI_STATUS)
             nmcli("radio", "wifi", "off")
             write_profile(WIFI_INTENT, b"off")
             return publish_hotspot(wifi_status())
         status = wifi_status()
+        # Compare under the same exclusive lock used to change modes. A stale
+        # UI request must never tear down a different, unconfirmed role.
+        if status.get("hardware_fault"):
+            raise RuntimeError(status["status"])
+        if "_expected_mode" in data:
+            data = dict(data)
+            if data.pop("_expected_mode") != wireless_mode(status):
+                raise RuntimeError("无线模式已改变，请确认当前状态后重试")
+        if status.get("role_unverified"):
+            raise RuntimeError(status["status"])
         if action == "wifi-scan":
             if not status["wifi_enabled"]:
                 raise RuntimeError("请先开启 Wi-Fi")
@@ -742,10 +1174,16 @@ def wifi_action(action, data):
             return hotspot_start(status, data)
         if action == "hotspot-save":
             if status["hotspot_active"]:
-                return hotspot_start(status, data)
+                raise RuntimeError(HOTSPOT_SETTINGS_LOCKED)
             path = profile_path(HOTSPOT_UUID)
             old = path.read_bytes() if path.exists() else None
-            write_profile(path, hotspot_keyfile(status, data))
+            mode, (band, _) = hotspot_configuration(data)
+            _, last = saved_hotspot_channels()
+            channel = last if last and last[0] == band else (band, None)
+            content = hotspot_keyfile(status, data, mode, channel)
+            if last and last[0] != band:
+                content += f"\n[user]\n{HOTSPOT_LAST_CHANNEL_KEY}={last[0]}:{last[1]}\n".encode("ascii")
+            write_profile(path, content)
             try:
                 nmcli("connection", "load", str(path))
             except (OSError, RuntimeError):
@@ -753,13 +1191,21 @@ def wifi_action(action, data):
                     path.unlink(missing_ok=True)
                 else:
                     write_profile(path, old)
-                raise
+                raise RuntimeError(f"{hotspot_channel_label(channel)}：无法保存热点配置") from None
             return wifi_status()
         if action == "hotspot-stop":
-            if status["hotspot_active"]:
-                nmcli("radio", "wifi", "off")
-                write_profile(WIFI_INTENT, b"off")
-            return publish_hotspot(wifi_status())
+            if not status["hotspot_active"]:
+                return status
+            # Close just the AP profile. Cycling the entire USB radio here can
+            # wedge its firmware and prevents a subsequent AP session.
+            for device in status["wifi_devices"]:
+                nmcli("device", "set", device, "autoconnect", "no")
+            write_profile(WIFI_INTENT, b"off")
+            nmcli("connection", "down", "uuid", HOTSPOT_UUID)
+            actual = wifi_status()
+            if actual.get("role_unverified") or actual["hotspot_active"] or actual["wifi_enabled"]:
+                raise RuntimeError("未能确认热点已关闭")
+            return publish_hotspot(actual)
         if not status["interface"]:
             raise RuntimeError(status["status"])
         if action == "wifi-radio":

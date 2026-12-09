@@ -1,143 +1,682 @@
 #pragma once
-#include <QtWidgets>
-#include "photo_output.h"
+
+#include "album_catalog.h"
+#include "album_gl_layer.h"
+#include "album_theme.h"
 #include "operation_feedback.h"
-#include "gpu_composition_layer.h"
+#include "touch_action.h"
+#include "touch_motion.h"
+#include <QtWidgets>
 #include <cmath>
 #include <memory>
+#include <optional>
+#include <utility>
 
-// Paint directly into the viewport. A pinch only changes the transform.
 class AlbumPhoto final : public QWidget {
-    QImage photo;
-    QPointF center, previous, pressPoint;
-    qreal zoom=1, span=0;
-    bool mouseDown=false;
-    bool tap=false;
-    bool loading=false;
-    bool decoding=false;
-    bool fillWidth=false;
-    GpuCompositionLayer *gpu=nullptr;
-    bool gpuActive=false;
-    quint64 request=0;
-    QString pending,pendingRaw;
-    void decode(){
-        if(decoding||pending.isEmpty())return;
-        const auto path=pending;
-        const auto fallback=pendingRaw;
-        pending.clear();
-        pendingRaw.clear();
-        const auto sequence=request;
-        decoding=true;
-        auto image=std::make_shared<QImage>();
-        auto embedded=std::make_shared<bool>(QFileInfo(path).suffix().compare("iiq",Qt::CaseInsensitive)==0);
-        auto *thread=QThread::create([image,embedded,path,fallback]{
-            *image=*embedded?PhotoOutput::embedded(path,true):PhotoOutput::read(path,{});
-            if(image->isNull()&&!fallback.isEmpty()&&fallback!=path){
-                *image=PhotoOutput::embedded(fallback,true);
-                *embedded=true;
-            }
-        });
-        connect(thread,&QThread::finished,this,[this,image,embedded,sequence]{
-            decoding=false;
-            if(request==sequence){
-                photo=std::move(*image);
-                loading=false;
-                if(!photo.isNull()&&isVisible()&&GpuCompositionLayer::availablePlatform())
-                    beginComposition();
-                if(feedback)feedback(photo.isNull()?TouchSettings::StatusMark::Failure:TouchSettings::StatusMark::Success);
-                if(sourceChanged&&!photo.isNull())sourceChanged(*embedded,photo.size());
-                update();
-            }
-            decode();
-        });
-        connect(thread,&QThread::finished,thread,&QObject::deleteLater);
-        thread->start();
-    }
-    void transformAt(QPointF from,QPointF to,qreal factor) {
-        qreal next=qBound(1.,zoom*factor,12.);
-        center=to-(from-center)*(next/zoom);
-        zoom=next;
-        auto size=baseSize();
-        const qreal x=qMax(0.,(size.width()*zoom-width())/2);
-        const qreal y=qMax(0.,(size.height()*zoom-height())/2);
-        center.setX(qBound(width()/2.-x,center.x(),width()/2.+x));
-        center.setY(qBound(height()/2.-y,center.y(),height()/2.+y));
-        redraw();
-    }
-    QSizeF baseSize()const{
-        QSizeF image=photo.size();
-        if(fillWidth&&!photo.isNull())image*=width()/image.width();
-        else image.scale(size(),Qt::KeepAspectRatio);
-        return image;
-    }
-    QRectF photoRect()const{
-        QRectF target(QPointF(),baseSize()*zoom);target.moveCenter(center);return target;
-    }
-    void redraw(){if(gpuActive)gpu->drawAt(photoRect().toAlignedRect());else update();}
-    void beginComposition(){
-        if(!gpu){
-            gpu=new GpuCompositionLayer(this);
-            gpu->setObjectName("albumGpuComposition");
-        }
-        gpuActive=gpu->begin(rect(),QColor("#060608"),{},QPixmap::fromImage(photo),photoRect().toAlignedRect());
-    }
-    void endComposition(){
-        if(gpuActive){gpuActive=false;gpu->finish();}
-    }
-    void fitPhoto(){zoom=1;center=QRectF(rect()).center();redraw();}
 public:
-    std::function<void(TouchSettings::StatusMark::State)> feedback;
-    std::function<void(bool,QSize)> sourceChanged;
-    explicit AlbumPhoto(QWidget *parent,bool edgeToEdge=false):QWidget(parent),fillWidth(edgeToEdge){setAttribute(Qt::WA_AcceptTouchEvents);setAttribute(Qt::WA_OpaquePaintEvent);}
-    void setFillWidth(bool fill){if(fillWidth!=fill){fillWidth=fill;fitPhoto();}}
-    void open(QString path,QString fallback={}){
-        endComposition();
-        ++request;pending=path;pendingRaw=fallback;photo={};span=0;tap=mouseDown=false;loading=true;
-        if(feedback)feedback(TouchSettings::StatusMark::Loading);
-        fitPhoto();
-        decode();
+    using Decoder=std::function<AlbumCatalog::Image(const AlbumCatalog::Photo &,QSize)>;
+    std::function<void(int)> adjacent;
+    std::function<void()> back;
+
+    explicit AlbumPhoto(QWidget *parent,Decoder decoder=AlbumCatalog::decode)
+        :QWidget(parent),decode(std::move(decoder)){
+        setAttribute(Qt::WA_AcceptTouchEvents);
+        setAttribute(Qt::WA_OpaquePaintEvent);
+        setFocusPolicy(Qt::StrongFocus);
+        navigation=new TouchAction("相册",this);
+        navigation->setObjectName("albumBack");
+        details=new TouchAction("详情",this);
+        details->setObjectName("albumDetails");
+        details->setToolTip("详情 (I)");
+        retry=new TouchAction("照片无法读取 · 重试",this);
+        retry->setObjectName("albumRetry");
+        // The photo owns the complete touch sequence, even when the first
+        // finger lands on chrome. Mouse and keyboard still use QPushButton.
+        for(auto *button:{navigation,details,retry})button->setAttribute(Qt::WA_AcceptTouchEvents,false);
+        setProperty("albumRenderBackend","raster");
+        sheet=new QWidget(this);
+        sheet->setObjectName("albumDetailsSheet");
+        closeDetails=new TouchAction("关闭",sheet);
+        closeDetails->setObjectName("albumDetailsClose");
+        closeDetails->setToolTip("关闭 (Esc)");
+
+        title=new QLabel("照片详情",sheet);
+        title->setObjectName("albumDetailsTitle");
+        title->setMinimumWidth(0);
+        auto *heading=new QHBoxLayout;
+        heading->setSpacing(8);
+        heading->addWidget(title,1);
+        heading->addWidget(closeDetails);
+        auto *layout=new QVBoxLayout(sheet);
+        layout->setContentsMargins(20,0,20,20);
+        layout->addLayout(heading);
+        scroll=new SettingsScroll(sheet,SettingsScroll::Input::Native);
+        info=new InfoLabel;
+        info->setObjectName("albumPhotoInfo");
+        info->setTextFormat(Qt::PlainText);
+        info->setAlignment(Qt::AlignTop|Qt::AlignLeft);
+        info->setWordWrap(true);
+        info->setMinimumWidth(0);
+        QSizePolicy infoSize(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        infoSize.setHeightForWidth(true);
+        info->setSizePolicy(infoSize);
+        info->setContentsMargins(0,14,0,14);
+        scroll->setWidget(info);
+        layout->addWidget(scroll,1);
+        QScroller::grabGesture(scroll->viewport(),QScroller::TouchGesture);
+
+        connect(navigation,&QPushButton::clicked,this,[this]{if(back)back();});
+        connect(details,&QPushButton::clicked,this,[this]{showDetails(!sheet->isVisible());});
+        connect(closeDetails,&QPushButton::clicked,this,[this]{showDetails(false);});
+        connect(retry,&QPushButton::clicked,this,[this]{retryTarget();});
+        slide.setStartValue(0.);
+        slide.setEndValue(1.);
+        slide.setEasingCurve(QEasingCurve::OutCubic);
+        connect(&slide,&QVariantAnimation::valueChanged,this,[this]{refreshVisual();});
+        connect(&slide,&QVariantAnimation::finished,this,[this]{
+            present(std::exchange(incoming,{}));
+            if(targetDisplayed())upgradeThumbnail();
+            startDecode();
+        });
+        showControls(false);
+        sheet->hide();
+        retry->hide();
+        applyTheme();
+        updateInfo();
+    }
+
+    void applyTheme(){
+        const AlbumTheme theme{TouchSettings::lightTheme(this)};
+        const auto chrome=theme.actionStyle("QPushButton",true);
+        for(auto *button:{navigation,details,closeDetails})button->setStyleSheet(chrome);
+        navigation->setIcon(chromeIcon(Icon::Back,theme));
+        details->setIcon(chromeIcon(Icon::Info,theme));
+        closeDetails->setIcon(chromeIcon(Icon::Close,theme));
+        retry->setStyleSheet(theme.actionStyle("QPushButton")+
+            QString("QPushButton:enabled{color:%1;}").arg(theme.danger().name()));
+        sheet->setStyleSheet(QString("QWidget#albumDetailsSheet{background:%1;}").arg(theme.panel().name()));
+        title->setStyleSheet(QString("color:%1;background:transparent;font-weight:650;").arg(theme.ink().name()));
+        const auto panel=theme.panel();
+        scroll->setStyleSheet(QString("QScrollArea{background:%1;}").arg(panel.name()));
+        scroll->viewport()->setStyleSheet(QString("background:%1;").arg(panel.name()));
+        scroll->viewport()->setAutoFillBackground(true);
+        info->update();
+        refreshVisual();
+    }
+
+    // direction is attached to this request, not inferred from the frame that
+    // happens to be on screen when its worker finishes.
+    void open(const AlbumCatalog::Photo &entry,const AlbumCatalog::Image *thumbnail=nullptr,int direction=0){
+        ++generation;
+        target=entry;
+        pending.reset();
+        failed.reset();
+        retry->hide();
+        if(!direction){
+            showDetails(false);
+            showControls(false);
+            cancelPointer();
+            resetZoom();
+        }
+        if(sliding()){
+            // Finish the visible motion before admitting another frame.
+            queue(direction);
+        }else if(targetDisplayed()){
+            upgradeThumbnail();
+        }else if(thumbnail&&!thumbnail->pixels.isNull()){
+            ready({entry,*thumbnail,true},direction);
+        }else{
+            queue(direction);
+        }
+        update();
     }
     void clear(){
-        endComposition();
-        ++request;pending.clear();pendingRaw.clear();photo={};loading=false;
-        if(feedback)feedback(TouchSettings::StatusMark::Idle);
+        ++generation;
+        pending.reset();
+        slide.stop();
+        target={};
+        frame=incoming={};
+        cancelPointer();
+        resetZoom();
+        failed.reset();
+        showDetails(false);
+        showControls(false);
+        retry->hide();
+        updateInfo();
+        refreshVisual();
     }
+    QString displayedId()const{return frame.entry.id();}
+    QString targetId()const{return target.id();}
+    QString displayedKey()const{return frame.image.pixels.isNull()?QString():frame.entry.key();}
+    QString targetKey()const{return target.id().isEmpty()?QString():target.key();}
+    void escape(){
+        if(sheet->isVisible())showDetails(false);
+        else if(back)back();
+    }
+
 protected:
-    void resizeEvent(QResizeEvent*)override{if(gpuActive)gpu->setGeometry(rect());fitPhoto();}
-    void paintEvent(QPaintEvent*)override{QPainter p(this);p.fillRect(rect(),QColor("#060608"));if(gpuActive)return;if(photo.isNull()){if(!loading){p.setPen(Qt::white);p.drawText(rect(),Qt::AlignCenter,"照片无法读取");}return;}p.setRenderHint(QPainter::SmoothPixmapTransform,span==0&&!mouseDown);p.drawImage(photoRect(),photo);}
-    bool event(QEvent *e)override{
-        const auto type=e->type();
-        if(type==QEvent::TouchCancel){tap=false;span=0;update();e->accept();return true;}
-        if(type!=QEvent::TouchBegin&&type!=QEvent::TouchUpdate&&type!=QEvent::TouchEnd)return QWidget::event(e);
-        auto points=static_cast<QTouchEvent*>(e)->touchPoints();
+    void resizeEvent(QResizeEvent *)override{
+        const qreal dpr=devicePixelRatioF();
+        const int hit=qMin(qRound(144/dpr),qMax(1,height()/3));
+        const int w=qMin(qRound(224/dpr),width()/2);
+        navigation->setGeometry(0,0,w,hit);
+        details->setGeometry(width()-w,0,w,hit);
+        const int sheetWidth=qMin(520,width()-qMax(36,width()/8));
+        sheet->setGeometry(width()-qMax(0,sheetWidth),0,qMax(0,sheetWidth),height());
+        const int closeWidth=qMin(146,qMax(72,sheetWidth/3));
+        closeDetails->setFixedSize(closeWidth,hit);
+        const int retryWidth=qMin(460,width());
+        retry->setGeometry((width()-retryWidth)/2,height()-hit,retryWidth,hit);
+
+        const int margin=sheetWidth>=320?20:12;
+        sheet->layout()->setContentsMargins(margin,0,margin,margin);
+        const int contentWidth=sheetWidth-2*margin;
+        const qreal chromeScale=qMin(1./dpr,qMin(qMin(w/116.,closeWidth/132.),hit/54.));
+        const int icon=qMax(1,qRound(30*chromeScale));
+        for(auto *control:{navigation,details,closeDetails}){
+            setTextPixels(control,34*chromeScale);
+            control->setIconSize(QSize(icon,icon));
+        }
+        setTextPixels(title,40*qMin(1./dpr,qMin((contentWidth-closeWidth-8)/168.,hit/54.)));
+        setTextPixels(info,33*qMin(1./dpr,contentWidth/320.));
+        setTextPixels(retry,29*qMin(1./dpr,qMin(retryWidth/336.,hit/48.)));
+        clampOffset();
+        refreshVisual();
+    }
+    void paintEvent(QPaintEvent *)override{
+        if(glLayer&&glLayer->isVisible())return;
+        QPainter painter(this);
+        painter.fillRect(rect(),Qt::black);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        for(const auto &photo:visualFrames()){
+            if(photo.pixels.isNull())continue;
+            painter.setClipRect(photo.clip);
+            painter.drawImage(photo.destination,photo.pixels);
+        }
+        painter.setClipping(false);
+        if(frame.image.pixels.isNull()&&!target.id().isEmpty()&&!failed){
+            painter.setPen(Qt::white);
+            painter.drawText(rect(),Qt::AlignCenter,"正在读取照片…");
+        }
+        paintChrome(painter);
+    }
+    void paintChrome(QPainter &painter)const{
+        if(controls){
+            auto shade=AlbumTheme{TouchSettings::lightTheme(this)}.panel();
+            QLinearGradient scrim(0,0,0,navigation->height()+12);
+            shade.setAlpha(245);scrim.setColorAt(0,shade);
+            shade.setAlpha(225);scrim.setColorAt(.58,shade);
+            shade.setAlpha(0);scrim.setColorAt(1,shade);
+            painter.fillRect(QRect(0,0,width(),navigation->height()+12),scrim);
+        }
+        if(sheet->isVisible())painter.fillRect(rect(),QColor(0,0,0,76));
+    }
+    bool event(QEvent *event)override{
+        const auto type=event->type();
+        if(type!=QEvent::TouchBegin&&type!=QEvent::TouchUpdate&&
+           type!=QEvent::TouchEnd&&type!=QEvent::TouchCancel)return QWidget::event(event);
+        event->accept();
+        touchStamp.start();
+        if(type==QEvent::TouchCancel){cancelPointer();return true;}
+        const auto *touchEvent=static_cast<QTouchEvent *>(event);
+        const auto origin=mapToGlobal(QPoint());
+#if QT_VERSION >= QT_VERSION_CHECK(6,0,0)
+        const auto &points=touchEvent->points();
+        const auto local=[origin](const QEventPoint &point){return point.globalPosition()-origin;};
+        constexpr auto released=QEventPoint::Released;
+#else
+        const auto &points=touchEvent->touchPoints();
+        const auto local=[origin](const QTouchEvent::TouchPoint &point){return point.screenPos()-origin;};
+        constexpr auto released=Qt::TouchPointReleased;
+#endif
+        if(type==QEvent::TouchBegin){
+            cancelPointer(false);
+            touching=!points.isEmpty();
+            if(touching)begin(local(points.first()),true);
+        }
+        if(!touching)return true;
+        if(points.size()>1){
+            if(!pinched){
+                pinched=true;
+                disarmButton();
+                lastTap.invalidate();
+            }
+            pointer=Pointer::Ignored;
+        }
+        int active=0,remainingId=-1;
+        QPointF positions[2];
+        QPointF position=points.isEmpty()?last:local(points.first());
+        for(const auto &point:points){
+            if(point.state()==released)continue;
+            position=local(point);
+            remainingId=point.id();
+            if(active<2)positions[active]=position;
+            ++active;
+        }
         if(type==QEvent::TouchEnd){
-            const auto end=points.isEmpty()?previous:points.first().pos();
-            if(tap&&QLineF(pressPoint,end).length()<=QApplication::startDragDistance())fitPhoto();
-            tap=false;span=0;update();e->accept();return true;
+            touching=false;
+            if(pinched){
+                cancelPointer();
+                requestZoomDetail();
+            }else if(!points.isEmpty())end(position);
+            else cancelPointer();
+        }else if(pinched){
+            if(active==2&&!sheet->isVisible()&&!sliding()&&!frame.image.pixels.isNull()){
+                if(points.size()!=2)pinchSpan=0;
+                const auto center=(positions[0]+positions[1])/2;
+                const qreal span=QLineF(positions[0],positions[1]).length();
+                if(span>=2){
+                    const auto next=pinchSpan>0?pinchZoom*span/pinchSpan:zoom;
+                    if(pinchSpan>0)zoomAt(next,pinchCenter,center);
+                    if(pinchSpan==0||next<1.||next>maxZoom){
+                        pinchSpan=span;
+                        pinchZoom=zoom;
+                    }
+                    pinchCenter=center;
+                }else pinchSpan=0;
+            }else if(active==1&&pinchSpan==0&&panId==remainingId&&zoom>1&&!sheet->isVisible()&&!sliding()){
+                pan(position-last);
+            }
+            if(active!=2)pinchSpan=0;
+            panId=active==1?remainingId:-1;
+            last=position;
+        }else if(type==QEvent::TouchUpdate&&active==1){
+            movePointer(position);
         }
-        if(points.isEmpty())return true;
-        QPointF pos=points.first().pos();qreal distance=0;
-        if(points.size()==2){distance=QLineF(pos,points.last().pos()).length();pos=(pos+points.last().pos())/2;}
-        if(type==QEvent::TouchBegin){pressPoint=pos;tap=points.size()==1;}
-        else{
-            tap=tap&&points.size()==1&&QLineF(pressPoint,pos).length()<=QApplication::startDragDistance();
-            if(!tap&&points.size()<=2&&((distance>0)==(span>0)))transformAt(previous,pos,span>0?distance/span:1.);
+        return true;
+    }
+    void mousePressEvent(QMouseEvent *event)override{
+        if(event->button()!=Qt::LeftButton||touching||
+           (event->source()!=Qt::MouseEventNotSynthesized&&touchStamp.isValid()&&touchStamp.elapsed()<800))return;
+        mouseDown=true;
+        begin(event->pos(),false);
+    }
+    void mouseMoveEvent(QMouseEvent *event)override{if(mouseDown)movePointer(event->pos());}
+    void mouseReleaseEvent(QMouseEvent *event)override{
+        if(event->button()!=Qt::LeftButton||!mouseDown)return;
+        mouseDown=false;
+        end(event->pos());
+    }
+    void keyPressEvent(QKeyEvent *event)override{
+        switch(event->key()){
+        case Qt::Key_Left:
+        case Qt::Key_Right:{
+            const int direction=event->key()==Qt::Key_Right?1:-1;
+            if(event->modifiers()==Qt::NoModifier&&adjacent)adjacent(direction);
+            break;
         }
-        previous=pos;span=distance;e->accept();return true;
+        case Qt::Key_Space:tap();break;
+        case Qt::Key_I:showDetails(!sheet->isVisible());break;
+        case Qt::Key_Escape:escape();break;
+        case Qt::Key_R:retryTarget();break;
+        default:QWidget::keyPressEvent(event);return;
+        }
+        event->accept();
     }
-    void mousePressEvent(QMouseEvent *e)override{
-        if(e->button()!=Qt::LeftButton)return;
-        pressPoint=previous=e->pos();mouseDown=tap=true;
+
+private:
+    class InfoLabel final : public QLabel {
+    public:
+        int heightForWidth(int width)const override{
+            const auto margins=contentsMargins();
+            const int textWidth=qMax(1,width-margins.left()-margins.right());
+            return int(std::ceil(layoutText(textWidth)))+margins.top()+margins.bottom();
+        }
+    protected:
+        void paintEvent(QPaintEvent *)override{
+            QPainter painter(this);
+            const AlbumTheme theme{TouchSettings::lightTheme(this)};
+            painter.fillRect(rect(),theme.panel());
+            painter.setPen(theme.ink());
+            painter.translate(contentsRect().topLeft());
+            layoutText(qMax(1,contentsRect().width()),&painter);
+        }
+    private:
+        qreal layoutText(int width,QPainter *painter=nullptr)const{
+            QTextOption options;
+            options.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+            const qreal spacing=font().pixelSize()/8.;
+            qreal y=0;
+            for(const auto &paragraph:text().split('\n')){
+                QTextLayout layout(paragraph,font(),this);
+                layout.setTextOption(options);
+                layout.beginLayout();
+                for(auto line=layout.createLine();line.isValid();line=layout.createLine()){
+                    line.setLineWidth(width);
+                    line.setPosition(QPointF(0,y));
+                    y+=line.height()+spacing;
+                }
+                layout.endLayout();
+                if(painter)layout.draw(painter,QPointF());
+            }
+            return y;
+        }
+    };
+
+    static void setTextPixels(QWidget *widget,qreal pixels){
+        auto font=widget->font();
+        font.setPixelSize(qMax(1,qRound(pixels)));
+        widget->setFont(font);
     }
-    void mouseMoveEvent(QMouseEvent *e)override{
-        if(!mouseDown)return;
-        tap=tap&&QLineF(pressPoint,e->pos()).length()<=QApplication::startDragDistance();
-        if(!tap){transformAt(previous,e->pos(),1);previous=e->pos();}
+
+    enum class Icon {Back,Info,Close};
+    enum class Pointer {Idle,Tap,Pan,Horizontal,Ignored};
+    struct Frame {
+        AlbumCatalog::Photo entry;
+        AlbumCatalog::Image image;
+        bool thumbnail=false;
+    };
+    struct Request {
+        AlbumCatalog::Photo entry;
+        QSize limit;
+        quint64 generation;
+        int direction;
+        bool upgrade;
+        bool detail=false;
+    };
+    Decoder decode;
+    AlbumCatalog::Photo target;
+    Frame frame,incoming;
+    std::optional<Request> pending,failed;
+    QVariantAnimation slide;
+    quint64 generation=0;
+    int workers=0,slideDirection=0;
+    bool controls=false,mouseDown=false,touching=false;
+    bool pinched=false,detailRequested=false,controlsBeforeTap=false;
+    static constexpr qreal maxZoom=8.;
+    Pointer pointer=Pointer::Idle;
+    qreal zoom=1,pinchSpan=0,pinchZoom=1;
+    QPointF press,last,offset,pinchCenter,tapPosition;
+    QElapsedTimer touchStamp,lastTap;
+    int panId=-1;
+    QPushButton *touchButton=nullptr;
+    AlbumGlLayer *glLayer=nullptr;
+    QPushButton *navigation,*details,*closeDetails,*retry;
+    QWidget *sheet;
+    QScrollArea *scroll;
+    QLabel *title,*info;
+
+    static QIcon chromeIcon(Icon icon,const AlbumTheme &theme){
+        QIcon result;
+        result.addPixmap(chromePixmap(icon,theme.ink()),QIcon::Normal);
+        result.addPixmap(chromePixmap(icon,theme.disabled()),QIcon::Disabled);
+        return result;
     }
-    void mouseReleaseEvent(QMouseEvent *e)override{
-        if(e->button()!=Qt::LeftButton||!mouseDown)return;
-        if(tap&&QLineF(pressPoint,e->pos()).length()<=QApplication::startDragDistance())fitPhoto();
-        mouseDown=tap=false;update();
+    static QPixmap chromePixmap(Icon icon,const QColor &ink){
+        QPixmap pixels(60,60);
+        pixels.setDevicePixelRatio(2);
+        pixels.fill(Qt::transparent);
+        QPainter painter(&pixels);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(ink,2.4,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        if(icon==Icon::Back){
+            painter.drawPolyline(QPolygonF({{18,6},{9,15},{18,24}}));
+        }else if(icon==Icon::Info){
+            painter.drawEllipse(QPointF(15,15),11,11);
+            painter.drawPoint(QPointF(15,10));
+            painter.drawLine(QPointF(15,14),QPointF(15,21));
+        }else{
+            painter.drawLine(8,8,22,22);
+            painter.drawLine(22,8,8,22);
+        }
+        painter.end();
+        return pixels;
     }
-    void wheelEvent(QWheelEvent *e)override{transformAt(e->position(),e->position(),std::pow(1.2,e->angleDelta().y()/120.));}
+    bool sliding()const{return !incoming.image.pixels.isNull();}
+    bool targetDisplayed()const{return !frame.image.pixels.isNull()&&frame.entry.key()==target.key();}
+    QSize viewportPixels()const{return (size()*devicePixelRatioF()).expandedTo(QSize(1,1));}
+    void queue(int direction,bool upgrade=false){
+        pending=Request{target,viewportPixels(),generation,direction,upgrade};
+        startDecode();
+    }
+    void upgradeThumbnail(){
+        if(!frame.thumbnail)return;
+        const auto expected=AlbumCatalog::scaledSize(frame.image.sourceSize,viewportPixels());
+        if(frame.image.pixels.width()<expected.width()||frame.image.pixels.height()<expected.height())
+            queue(0,true);
+        else frame.thumbnail=false;
+    }
+    void startDecode(){
+        if(!pending||sliding()||workers>=2)return;
+        const auto job=*pending;
+        pending.reset();
+        if(!job.upgrade&&targetDisplayed()){
+            upgradeThumbnail();
+            return;
+        }
+        ++workers;
+        auto result=std::make_shared<AlbumCatalog::Image>();
+        auto *worker=QThread::create([job,result,decoder=decode]{*result=decoder(job.entry,job.limit);});
+        connect(worker,&QThread::finished,this,[this,job,result]{
+            --workers;
+            if(job.generation==generation){
+                if(job.upgrade){
+                    const auto expected=AlbumCatalog::scaledSize(result->sourceSize,job.limit);
+                    if(targetDisplayed()&&!result->pixels.isNull()&&result->pixels.size()==expected&&
+                       (frame.image.embedded||(!result->embedded&&result->sourceSize==frame.image.sourceSize))){
+                        present({job.entry,std::move(*result)});
+                        if(!job.detail)requestZoomDetail();
+                    }else if(!job.detail)showRetry(job);
+                }else if(!result->pixels.isNull()){
+                    ready({job.entry,std::move(*result)},job.direction);
+                }else{
+                    showRetry(job);
+                }
+            }
+            // Drop stale worker pixels before dispatching another job.
+            *result={};
+            startDecode();
+        });
+        connect(worker,&QThread::finished,worker,&QObject::deleteLater);
+        worker->start();
+    }
+    void ready(Frame next,int direction){
+        if(!frame.image.pixels.isNull()&&direction){
+            cancelPointer();
+            incoming=std::move(next);
+            slideDirection=direction<0?-1:1;
+            slide.setDuration(TouchMotion::duration(230,70));
+            slide.start();
+            refreshVisual();
+        }else{
+            present(std::move(next));
+            upgradeThumbnail();
+        }
+    }
+    void present(Frame next){
+        const bool changed=displayedKey()!=next.entry.key();
+        frame=std::move(next);
+        retry->hide();
+        updateInfo();
+        if(changed){
+            resetZoom();
+            detailRequested=false;
+            scroll->verticalScrollBar()->setValue(0);
+        }
+        refreshVisual();
+    }
+    void showRetry(const Request &job){
+        failed=job;
+        retry->setText(job.upgrade?"清晰预览加载失败 · 重试":"照片无法读取 · 重试");
+        retry->show();
+        if(!sheet->isVisible())retry->raise();
+        refreshVisual();
+    }
+    void retryTarget(){
+        if(!failed)return;
+        const auto job=*failed;
+        failed.reset();
+        retry->hide();
+        queue(job.direction,job.upgrade);
+    }
+    void updateInfo(){
+        const auto &image=frame.image;
+        details->setEnabled(!image.pixels.isNull());
+        if(image.pixels.isNull()){info->clear();return;}
+        const auto &path=image.embedded?frame.entry.raw:frame.entry.jpeg;
+        const auto dimensions=QString("%1 × %2").arg(image.sourceSize.width()).arg(image.sourceSize.height());
+        QStringList lines{QFileInfo(path).fileName(), image.embedded?"内嵌预览："+dimensions:dimensions,QString()};
+        if(image.embedded){
+            lines<<"图像来源：IIQ 内嵌预览"<<"无 JPEG EXIF";
+        }else{
+            lines<<"图像来源：JPEG";
+            if(!image.exif.present)lines<<"无 JPEG EXIF";
+            else if(!image.exif.readable)lines<<"JPEG EXIF 无法读取";
+            else if(image.exif.fields.isEmpty())lines<<"JPEG EXIF 无可显示字段";
+            else lines<<"元数据来源：JPEG EXIF"<<image.exif.fields;
+        }
+        info->setText(lines.join('\n'));
+    }
+    void showDetails(bool show){
+        sheet->setVisible(show&&!frame.image.pixels.isNull());
+        if(sheet->isVisible())sheet->raise();
+        setFocus();
+        refreshVisual();
+    }
+    void showControls(bool show){
+        if(!show&&(navigation->hasFocus()||details->hasFocus()))setFocus();
+        controls=show;
+        navigation->setVisible(show);
+        details->setVisible(show);
+        refreshVisual();
+    }
+    QSizeF fitted(const Frame &photo)const{
+        return QSizeF(photo.image.sourceSize.isEmpty()?photo.image.pixels.size():photo.image.sourceSize)
+            .scaled(size(),Qt::KeepAspectRatio);
+    }
+    AlbumGlLayer::Frame visualFrame(const Frame &photo,qreal x,qreal scale,QPointF pan)const{
+        if(photo.image.pixels.isNull())return {};
+        const auto dimensions=fitted(photo)*scale;
+        QRectF destination(QPointF(),dimensions);
+        destination.moveCenter(QRectF(rect()).center()+QPointF(x,0)+pan);
+        return {photo.image.pixels,destination,QRectF(rect()).translated(x,0)};
+    }
+    AlbumGlLayer::Frames visualFrames()const{
+        if(!sliding())return {visualFrame(frame,0,zoom,offset),{}};
+        const qreal dpr=devicePixelRatioF();
+        const qreal shift=-slideDirection*std::round(width()*dpr*slide.currentValue().toReal())/dpr;
+        return {visualFrame(frame,shift,zoom,offset),visualFrame(incoming,shift+slideDirection*width(),1,{})};
+    }
+    void refreshVisual(){
+        if(!isVisible()||frame.image.pixels.isNull()){
+            if(glLayer&&!glLayer->isHidden())glLayer->clear();
+        }else if(glLayer||GpuCompositionLayer::availablePlatform()){
+            if(!glLayer)glLayer=new AlbumGlLayer(this,[this](QPainter &p){paintChrome(p);});
+            if(glLayer->isVisible()){
+                glLayer->setGeometry(rect());
+                glLayer->draw(visualFrames());
+            }else glLayer->start(rect(),visualFrames());
+        }
+        update();
+    }
+    void resetZoom(){
+        zoom=1;
+        offset={};
+        lastTap.invalidate();
+    }
+    void clampOffset(){
+        if(frame.image.pixels.isNull())return;
+        const auto scaled=fitted(frame)*zoom;
+        const auto x=qMax(0.,(scaled.width()-width())/2);
+        const auto y=qMax(0.,(scaled.height()-height())/2);
+        offset={qBound(-x,offset.x(),x),qBound(-y,offset.y(),y)};
+    }
+    void pan(QPointF delta){
+        offset+=delta;
+        clampOffset();
+        refreshVisual();
+    }
+    void zoomAt(qreal next,QPointF previous,QPointF anchor){
+        const auto center=QRectF(rect()).center();
+        const auto bounded=next<1.015?1.:qMin(maxZoom,next);
+        offset=anchor-center-(previous-center-offset)*(bounded/zoom);
+        zoom=bounded;
+        clampOffset();
+        refreshVisual();
+    }
+    void requestZoomDetail(){
+        if(zoom<=1||detailRequested||frame.thumbnail||!targetDisplayed()||pending)return;
+        detailRequested=true;
+        const auto limit=(viewportPixels()*2).boundedTo({2560,2560});
+        const auto expected=AlbumCatalog::scaledSize(frame.image.sourceSize,limit);
+        if(expected.width()<=frame.image.pixels.width()&&expected.height()<=frame.image.pixels.height())return;
+        pending=Request{target,limit,generation,0,true,true};
+        startDecode();
+    }
+    void tap(){
+        if(sheet->isVisible())showDetails(false);
+        else showControls(!controls);
+    }
+    void disarmButton(){
+        if(touchButton)touchButton->setDown(false);
+        touchButton=nullptr;
+    }
+    void cancelPointer(bool clearTap=true){
+        disarmButton();
+        pointer=Pointer::Idle;
+        mouseDown=touching=pinched=false;
+        pinchSpan=0;
+        panId=-1;
+        if(clearTap)lastTap.invalidate();
+    }
+    void begin(QPointF point,bool touchInput){
+        press=last=point;
+        pointer=sliding()?Pointer::Ignored:Pointer::Tap;
+        if(!touchInput||sheet->isVisible())return;
+        for(auto *button:{navigation,details,retry}){
+            if(button->isVisible()&&button->geometry().contains(point.toPoint())){
+                pointer=Pointer::Ignored;
+                lastTap.invalidate();
+                if(button->isEnabled()){touchButton=button;button->setDown(true);}
+                break;
+            }
+        }
+    }
+    void movePointer(QPointF point){
+        const auto delta=point-press;
+        if(touchButton&&(delta.manhattanLength()>QApplication::startDragDistance()*2||
+                         !touchButton->geometry().contains(point.toPoint())))disarmButton();
+        if(pointer==Pointer::Tap&&delta.manhattanLength()>QApplication::startDragDistance()){
+            lastTap.invalidate();
+            if(sheet->isVisible())pointer=Pointer::Ignored;
+            else if(zoom>1)pointer=Pointer::Pan;
+            else pointer=qAbs(delta.x())>qAbs(delta.y())?Pointer::Horizontal:Pointer::Ignored;
+        }
+        if(pointer==Pointer::Pan)pan(point-last);
+        last=point;
+    }
+    void end(QPointF point){
+        movePointer(point);
+        const auto gesture=pointer;
+        pointer=Pointer::Idle;
+        if(touchButton){
+            auto *button=touchButton;
+            disarmButton();
+            if(button->isVisible()&&button->isEnabled())button->click();
+        }else if(gesture==Pointer::Tap){
+            if(zoom>1&&!sheet->isVisible()){
+                resetZoom();
+                refreshVisual();
+            }else if(!sheet->isVisible()&&!frame.image.pixels.isNull()&&
+                     !navigation->geometry().contains(point.toPoint())&&!details->geometry().contains(point.toPoint())){
+                if(lastTap.isValid()&&lastTap.elapsed()<=QApplication::doubleClickInterval()&&
+                   (tapPosition-point).manhattanLength()<=QApplication::startDragDistance()*2){
+                    lastTap.invalidate();
+                    showControls(controlsBeforeTap);
+                    zoomAt(2.5,point,point);
+                    requestZoomDetail();
+                }else{
+                    controlsBeforeTap=controls;
+                    tapPosition=point;
+                    lastTap.start();
+                    tap();
+                }
+            }else{
+                lastTap.invalidate();
+                tap();
+            }
+        }
+        else if(gesture==Pointer::Horizontal&&qAbs(point.x()-press.x())*devicePixelRatioF()>=64&&adjacent)
+            adjacent(point.x()<press.x()?1:-1);
+    }
 };

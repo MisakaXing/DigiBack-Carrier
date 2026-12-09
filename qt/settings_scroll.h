@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gpu_composition_layer.h"
+#include "settings_pixels.h"
 #include "touch_motion.h"
 #include <QtWidgets>
 #include <functional>
@@ -21,17 +23,134 @@ class SettingsScroll final : public QScrollArea {
     bool startedAtBottom=false;
     QWidget *scrollIndicator=nullptr;
     QTimer indicatorTimeout;
+    QMetaObject::Connection indicatorWatch;
+    QPointer<GpuCompositionLayer> gpu;
+    QCache<int,QImage> tiles;
+    QTimer gpuIdle;
+    QImage background,indicatorTile;
+    QElapsedTimer liveChange;
+    QVector<QMetaObject::Connection> contentWatches;
+    const bool managedInput;
+    bool scrollingGpu=false,capturing=false;
 
-    void showScrollPosition(){
-        if(!scrollIndicator)return;
+    bool drawGpuScroll(){
+        if(!widget()||!viewport()->isVisible()||!GpuCompositionLayer::availablePlatform()||
+           (liveChange.isValid()&&liveChange.elapsed()<160))return false;
+        if(!gpu){
+            gpu=new GpuCompositionLayer(viewport(),GpuCompositionLayer::Mode::PreparedOpaque);
+            gpu->setObjectName("settingsScrollGpu");
+            gpu->onFallback=[this]{finishGpuScroll();};
+        }
+        if(!gpu->usable())return false;
+        const QScopedValueRollback<bool> building(capturing,true);
+        const auto bounds=viewport()->rect();
+        const auto dpr=viewport()->devicePixelRatioF();
+        if(scrollingGpu&&background.devicePixelRatio()!=dpr)finishGpuScroll();
+        if(!scrollingGpu){
+            for(auto *layer:widget()->findChildren<QOpenGLWidget *>()){
+                if(!layer->isVisible())continue;
+                gpu->setProperty("scrollFallbackReason","visible nested GL surface");
+                return false;
+            }
+            for(auto *child:widget()->findChildren<QWidget *>()){
+                if(!child->isVisibleTo(widget())||!child->property("settingsLivePaint").toBool())continue;
+                gpu->setProperty("scrollFallbackReason","animated settings content");
+                return false;
+            }
+            gpu->setProperty("scrollFallbackReason",QVariant());
+            // Resolve the stationary background (including a quick-card gradient)
+            // separately from the tiles that move with the scroll value.
+            background=SettingsPixels::background(viewport(),bounds);
+        }
+        if(background.isNull()||bounds.isEmpty())return false;
+        // QScrollArea has already applied clamping, alignment and layout to
+        // the live widget. Use that same mapping for the cached content.
+        const auto position=widget()->pos();
+        const auto visible=bounds.translated(-position).intersected(widget()->rect());
+        if(visible.isEmpty())return false;
+        const int first=visible.top()/SettingsPixels::tileHeight;
+        const int last=visible.bottom()/SettingsPixels::tileHeight;
+        tiles.setMaxCost(last-first+4);
+        QVector<GpuCompositionLayer::Quad> quads{{background,bounds}};
+        for(int i=first;i<=last;++i){
+            const auto source=SettingsPixels::tileRect(visible,widget()->rect(),i);
+            auto *tile=tiles.object(i);
+            if(!tile){
+                auto pixels=SettingsPixels::tile(widget(),source,dpr);
+                if(pixels.isNull())return false;
+                tile=new QImage(std::move(pixels));
+                tiles.insert(i,tile);
+            }
+            quads.append({*tile,source.translated(position)});
+        }
+        const auto indicator=indicatorGeometry();
+        if(scrollIndicator&&!indicator.isEmpty()){
+            const auto pixels=indicator.size()*dpr;
+            if(indicatorTile.size()!=pixels||indicatorTile.devicePixelRatio()!=dpr){
+                indicatorTile=QImage(pixels,QImage::Format_ARGB32_Premultiplied);
+                indicatorTile.setDevicePixelRatio(dpr);
+                indicatorTile.fill(Qt::transparent);
+                QPainter painter(&indicatorTile);
+                painter.setRenderHint(QPainter::Antialiasing);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(100,135,175,190));
+                painter.drawRoundedRect(QRect(QPoint(),indicator.size()),2,2);
+            }
+            quads.append({indicatorTile,indicator});
+        }
+        if(!gpu->presentOpaque(bounds,viewport()->palette().color(QPalette::Window),std::move(quads)))return false;
+        if(!scrollingGpu){
+            scrollingGpu=true;
+            qApp->installEventFilter(this);
+            watchContent();
+        }
+        gpuIdle.start(140);
+        return true;
+    }
+
+    void contentChanged(){
+        if(!scrollingGpu)return;
+        liveChange.start();
+        gpu->setProperty("scrollFallbackReason","live control or viewport change");
+        finishGpuScroll();
+    }
+    void watchContent(){
+        for(auto *button:widget()->findChildren<QAbstractButton *>())
+            contentWatches.append(connect(button,&QAbstractButton::toggled,this,&SettingsScroll::contentChanged));
+        for(auto *slider:widget()->findChildren<QAbstractSlider *>())
+            contentWatches.append(connect(slider,&QAbstractSlider::valueChanged,this,&SettingsScroll::contentChanged));
+        for(auto *box:widget()->findChildren<QComboBox *>())
+            contentWatches.append(connect(box,QOverload<int>::of(&QComboBox::currentIndexChanged),this,&SettingsScroll::contentChanged));
+        for(auto *edit:widget()->findChildren<QLineEdit *>())
+            contentWatches.append(connect(edit,&QLineEdit::textChanged,this,&SettingsScroll::contentChanged));
+        for(auto *edit:widget()->findChildren<QTextEdit *>())
+            contentWatches.append(connect(edit,&QTextEdit::textChanged,this,&SettingsScroll::contentChanged));
+        for(auto *view:widget()->findChildren<QAbstractItemView *>()){
+            if(auto *model=view->model()){
+                contentWatches.append(connect(model,&QAbstractItemModel::dataChanged,this,&SettingsScroll::contentChanged));
+                contentWatches.append(connect(model,&QAbstractItemModel::modelReset,this,&SettingsScroll::contentChanged));
+                contentWatches.append(connect(model,&QAbstractItemModel::layoutChanged,this,&SettingsScroll::contentChanged));
+                contentWatches.append(connect(model,&QAbstractItemModel::rowsInserted,this,&SettingsScroll::contentChanged));
+                contentWatches.append(connect(model,&QAbstractItemModel::rowsRemoved,this,&SettingsScroll::contentChanged));
+            }
+        }
+    }
+
+    QRect indicatorGeometry()const{
         auto *bar=verticalScrollBar();
-        if(!bar->maximum()||!viewport()->isVisible()){scrollIndicator->hide();return;}
+        if(!bar->maximum()||!viewport()->isVisible())return {};
         const int track=qMax(20,viewport()->height()-20);
         const int length=qMax(30,qRound(track*qreal(bar->pageStep())/(bar->pageStep()+bar->maximum())));
         const int top=10+qRound(qMax(0,track-length)*qreal(bar->value())/bar->maximum());
-        scrollIndicator->setGeometry(viewport()->width()-8,top,5,length);
+        return QRect(viewport()->width()-8,top,5,length);
+    }
+    void showScrollPosition(){
+        if(!scrollIndicator)return;
+        const auto position=indicatorGeometry();
+        scrollIndicator->setGeometry(position);
+        scrollIndicator->setVisible(!position.isEmpty()&&!scrollingGpu);
+        if(position.isEmpty())return;
         scrollIndicator->raise();
-        scrollIndicator->show();
         indicatorTimeout.start(800);
     }
 
@@ -64,6 +183,23 @@ class SettingsScroll final : public QScrollArea {
                                                                   distance,span,style.upsideDown));
     }
 
+    void startCoast(qreal speed){
+        if(qAbs(speed)<=.15)return;
+        auto *bar=verticalScrollBar();
+        const int start=bar->value();
+        const int coast=qBound(-height()/2,qRound(speed*125),height()/2);
+        const int end=qBound(bar->minimum(),start+coast,bar->maximum());
+        if(end==start)return;
+        {
+            // Changing endpoints can emit valueChanged at the old animation time.
+            const QSignalBlocker configuring(&glide);
+            glide.setDuration(TouchMotion::duration(240,90));
+            glide.setStartValue(start);
+            glide.setEndValue(end);
+        }
+        glide.start();
+    }
+
     void finish(bool cancelled) {
         const auto action=gesture;
         const QPointer<QWidget> target=control;
@@ -73,17 +209,10 @@ class SettingsScroll final : public QScrollArea {
         if(action==Gesture::ReturnPage&&returnPage){
             returnPage(cancelled?QEvent::TouchCancel:QEvent::TouchEnd,lastGlobal);
         }else if(action==Gesture::Scroll){
-            auto *bar=verticalScrollBar();
-            if(!cancelled&&elapsed.elapsed()-previousMove<90&&qAbs(speed)>.15){
-                const int coast=qBound(-height()/2,qRound(speed*125),height()/2);
-                const int end=qBound(bar->minimum(),bar->value()+coast,bar->maximum());
-                if(end!=bar->value()){
-                    glide.setDuration(TouchMotion::duration(240,90));
-                    glide.setStartValue(bar->value());
-                    glide.setEndValue(end);
-                    glide.start();
-                }
-            }
+            if(cancelled){
+                stopCoast();
+                finishGpuScroll();
+            }else if(elapsed.elapsed()-previousMove<90)startCoast(speed);
         }else if(action==Gesture::Slider){
             if(auto *slider=qobject_cast<QSlider*>(target.data()))slider->setSliderDown(false);
         }else if(action==Gesture::Pending&&!cancelled&&!interruptedScroll&&target&&
@@ -109,10 +238,56 @@ class SettingsScroll final : public QScrollArea {
     }
 
 protected:
+    void scrollContentsBy(int dx,int dy)override{
+        // Keep real child positions current, including the touch-owning
+        // sidebar buttons, before mapping content pixels into the viewport.
+        QScrollArea::scrollContentsBy(dx,dy);
+        if(!capturing&&(dx||!dy||!drawGpuScroll()))finishGpuScroll();
+    }
+    bool eventFilter(QObject *object,QEvent *event)override{
+        if(scrollingGpu&&!capturing){
+            auto *target=qobject_cast<QWidget *>(object);
+            if(target&&(target==widget()||target==viewport()||viewport()->isAncestorOf(target))&&
+               target!=gpu&&target!=scrollIndicator){
+                switch(event->type()){
+                case QEvent::TouchBegin:
+                case QEvent::MouseButtonPress:
+                    finishGpuScroll();
+                    break;
+                case QEvent::FocusIn:
+                case QEvent::FocusOut:
+                case QEvent::StyleChange:
+                case QEvent::PaletteChange:
+                case QEvent::EnabledChange:
+                case QEvent::DynamicPropertyChange:
+                case QEvent::ChildAdded:
+                case QEvent::ChildRemoved:
+                case QEvent::Show:
+                case QEvent::Hide:
+                case QEvent::Resize:
+                    gpu->setProperty("scrollFallbackEvent",int(event->type()));
+                    contentChanged();
+                    break;
+                case QEvent::LayoutRequest:
+                    // Showing the overlay itself posts LayoutRequest to its
+                    // parent viewport; only content layouts invalidate tiles.
+                    if(target!=viewport()){
+                        gpu->setProperty("scrollFallbackEvent",int(event->type()));
+                        contentChanged();
+                    }
+                    break;
+                default:break;
+                }
+            }
+        }
+        return QScrollArea::eventFilter(object,event);
+    }
     bool viewportEvent(QEvent *event) override {
         const auto type=event->type();
-        if(type!=QEvent::TouchBegin&&type!=QEvent::TouchUpdate&&
-           type!=QEvent::TouchEnd&&type!=QEvent::TouchCancel)
+        if(type==QEvent::Hide)stopCoast();
+        if(type==QEvent::Resize||type==QEvent::Hide||type==QEvent::TouchBegin)finishGpuScroll();
+        if(!managedInput||(type!=QEvent::TouchBegin&&type!=QEvent::TouchUpdate&&
+           type!=QEvent::TouchEnd&&type!=QEvent::TouchCancel))
             return QScrollArea::viewportEvent(event);
 
         const auto *touch=static_cast<QTouchEvent*>(event);
@@ -124,12 +299,11 @@ protected:
         if(!points.isEmpty())lastGlobal=points.first().screenPos().toPoint();
 #endif
         last=viewport()->mapFromGlobal(lastGlobal);
+        if(type==QEvent::TouchBegin)interruptedScroll=stopCoast();
         if(type==QEvent::TouchBegin&&points.size()==1){
             gesture=Gesture::Pending;
             start=last;
             startGlobal=lastGlobal;
-            interruptedScroll=glide.state()==QAbstractAnimation::Running;
-            if(interruptedScroll)glide.stop();
             scrollStart=verticalScrollBar()->value();
             startedAtBottom=!interruptedScroll&&scrollStart==verticalScrollBar()->maximum();
             previousY=start.y();
@@ -175,9 +349,11 @@ protected:
     }
 
 public:
+    enum class Input { Managed, Native };
     std::function<void()> tapFeedback;
     std::function<void(QEvent::Type,const QPoint &)> returnPage;
-    SettingsScroll(){
+    explicit SettingsScroll(QWidget *parent=nullptr,Input input=Input::Managed)
+        :QScrollArea(parent),managedInput(input==Input::Managed){
         setProperty("settingsTouchScroll",true);
         viewport()->setAttribute(Qt::WA_AcceptTouchEvents);
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -186,14 +362,57 @@ public:
         setWidgetResizable(true);
         glide.setDuration(240);
         glide.setEasingCurve(QEasingCurve::OutCubic);
+        gpuIdle.setSingleShot(true);
+        connect(&gpuIdle,&QTimer::timeout,this,&SettingsScroll::finishGpuScroll);
         connect(&glide,&QVariantAnimation::valueChanged,this,[this](const QVariant &value){
             verticalScrollBar()->setValue(value.toInt());
         });
     }
+    ~SettingsScroll() override{
+        stopCoast();
+        if(scrollingGpu){
+            scrollingGpu=false;
+            if(qApp)qApp->removeEventFilter(this);
+        }
+        for(const auto &watch:contentWatches)disconnect(watch);
+        disconnect(indicatorWatch);
+        gpuIdle.stop();
+        indicatorTimeout.stop();
+        if(gpu)gpu->onFallback={};
+    }
 
+    bool stopCoast(){
+        const bool running=glide.state()==QAbstractAnimation::Running;
+        glide.stop();
+        return running;
+    }
+    void startCoastAfterExternalGesture(qreal speed,qint64 sinceMove){
+        if(sinceMove<90&&!TouchMotion::reduced()&&viewport()->isVisible())startCoast(speed);
+    }
+    void finishGpuScroll(){
+        gpuIdle.stop();
+        tiles.clear();
+        background={};
+        if(!scrollingGpu)return;
+        scrollingGpu=false;
+        qApp->removeEventFilter(this);
+        for(const auto &watch:contentWatches)disconnect(watch);
+        contentWatches.clear();
+        if(gpu)gpu->finish();
+        if(scrollIndicator&&indicatorTimeout.isActive()&&!indicatorGeometry().isEmpty()){
+            scrollIndicator->setGeometry(indicatorGeometry());
+            scrollIndicator->raise();
+            scrollIndicator->show();
+        }
+        viewport()->update();
+    }
+    static void notifyContentChange(QWidget *widget){
+        for(auto *ancestor=widget->parentWidget();ancestor;ancestor=ancestor->parentWidget())
+            if(auto *scroll=dynamic_cast<SettingsScroll *>(ancestor))scroll->contentChanged();
+    }
     void resetPosition(){
         finish(true);
-        glide.stop();
+        stopCoast();
         verticalScrollBar()->setValue(0);
     }
     void enableScrollPosition(){
@@ -204,6 +423,6 @@ public:
         scrollIndicator->hide();
         indicatorTimeout.setSingleShot(true);
         connect(&indicatorTimeout,&QTimer::timeout,scrollIndicator,&QWidget::hide);
-        connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{showScrollPosition();});
+        indicatorWatch=connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{showScrollPosition();});
     }
 };

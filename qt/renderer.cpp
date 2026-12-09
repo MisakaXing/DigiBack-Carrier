@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "jpeg_capture_exif.h"
 #include "white_balance.h"
 #include "wb_calibration.h"
 #include "source_calibration.h"
@@ -603,8 +604,14 @@ QJsonObject renderRaw(const QString &metaPath, const QString &outputPath, const 
  require(QDir().mkpath(QFileInfo(outputPath).absolutePath()),"Cannot create JPEG directory");
  const auto jpegStart=timer.nsecsElapsed();
  const bool comparisonPng=options["validation_encoding"].toString()=="png";
- require(image.save(outputPath,comparisonPng?"PNG":"JPEG",comparisonPng?100:95),
-         comparisonPng?"PNG encode failed":"JPEG encode failed (Qt CPU encoder)");
+ if(comparisonPng)require(image.save(outputPath,"PNG",100),"PNG encode failed");
+ else if(previewOnly&&QFileInfo(outputPath).fileName()==".embedded-input.jpg")
+  require(image.save(outputPath,"JPEG",95),"Embedded preview encode failed (Qt CPU encoder)");
+ else {
+  QString error;
+  const bool saved=JpegCaptureExif::save(image,outputPath,meta,error);
+  require(saved,"JPEG save failed: "+error);
+ }
  const auto jpegNs=timer.nsecsElapsed()-jpegStart;
  QJsonArray warn;for(const auto &s:warnings)warn.append(s);
  const auto temperatureTint=nativeWb?cameraGainsToTemperatureTint(wbOptions.cameraModel,wb,wbBody.scales):std::array<float,2>{0,0};

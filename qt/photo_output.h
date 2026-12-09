@@ -57,7 +57,8 @@ inline QDateTime captureTime(const QString &path){
 }
 
 inline QString stem(const QJsonObject &meta) {
-    const auto count = meta["camera_status"].toObject()["registers"].toObject()["image_counter"];
+    const auto registers = meta["camera_status"].toObject()["registers"].toObject();
+    const QJsonValue count = registers.value("image_counter");
     if (!count.isDouble() || count.toDouble() < 0 || count.toDouble() > 4294967295.) return {};
     auto field = [](QString value) {
         return value.trimmed().replace(QRegularExpression("[^A-Za-z0-9_-]+"), "-").left(40);

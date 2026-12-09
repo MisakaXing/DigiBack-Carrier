@@ -2,6 +2,7 @@
 
 #include "display_paths.h"
 #include "operation_feedback.h"
+#include "settings_list.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -25,6 +26,7 @@ class DiagnosticHistory final : public TouchSettings::CardDialog {
 
     QWidget *pressedViewport=nullptr;
     QPoint pressPosition,lastPosition;
+    QElapsedTimer inputClock;
     bool dragged=false;
 
     // Both direct touch and X11 mouse drags must reach the scroller before
@@ -60,16 +62,17 @@ class DiagnosticHistory final : public TouchSettings::CardDialog {
         }
         lastPosition=pos;
         if(type==QEvent::TouchBegin||type==QEvent::MouseButtonPress||type==QEvent::MouseButtonDblClick){
+            if(!inputClock.isValid())inputClock.start();
             pressedViewport=view;pressPosition=pos;
             dragged=scroller->state()!=QScroller::Inactive;
-            scroller->handleInput(QScroller::InputPress,pos);
+            scroller->handleInput(QScroller::InputPress,pos,inputClock.elapsed());
         }else if(pressedViewport==view){
             dragged|=(pos-pressPosition).manhattanLength()>=QApplication::startDragDistance();
             if(type==QEvent::MouseMove||type==QEvent::TouchUpdate){
-                if(dragged)scroller->handleInput(QScroller::InputMove,pos);
+                if(dragged)scroller->handleInput(QScroller::InputMove,pos,inputClock.elapsed());
             }else{
                 pressedViewport=nullptr;
-                scroller->handleInput(QScroller::InputRelease,pos);
+                scroller->handleInput(QScroller::InputRelease,pos,inputClock.elapsed());
                 if(!dragged&&view==reports->viewport()){
                     auto *item=reports->itemAt(pos);
                     if(item&&item==reports->itemAt(pressPosition))openReport(item);
@@ -153,16 +156,17 @@ class DiagnosticHistory final : public TouchSettings::CardDialog {
     void run(const QStringList &arguments){
         if(helper.state()!=QProcess::NotRunning)return;
         back->setEnabled(false);
+        if(listing)reports->setEnabled(false);
         timedOut=false;
         status->setText(listing?"正在读取诊断记录…":"正在读取报告明细…");
         const auto path=qEnvironmentVariable("PHASEONE_DIAGNOSTICS_HELPER",
             QCoreApplication::applicationDirPath()+"/../share/tools/board-diagnostics.py");
+        deadline.start(15000);
         helper.start("python3",QStringList{"-B",path}+arguments);
         helper.closeWriteChannel();
-        deadline.start(15000);
     }
     void openReport(QListWidgetItem *item){
-        if(helper.state()!=QProcess::NotRunning)return;
+        if(!item||!reports->isEnabled()||helper.state()!=QProcess::NotRunning)return;
         const auto entry=item->data(Qt::UserRole).toJsonObject();
         selected=entry;report={};expanded.clear();
         pages->setCurrentWidget(detail);
@@ -174,6 +178,7 @@ class DiagnosticHistory final : public TouchSettings::CardDialog {
     void finish(bool ok){
         deadline.stop();
         back->setEnabled(true);
+        if(listing)reports->setEnabled(true);
         QList<QJsonObject> entries;
         QStringList unavailable;
         QString failure;
@@ -239,7 +244,7 @@ public:
     explicit DiagnosticHistory(QWidget *owner):CardDialog(owner,"诊断记录",1250,false){
         setAttribute(Qt::WA_DeleteOnClose);
         pages=new QStackedWidget;
-        reports=new QListWidget;
+        reports=new SettingsList(nullptr,true);
         reports->setObjectName("diagnosticReportList");
         reports->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         reports->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -250,7 +255,7 @@ public:
         reports->setStyleSheet(QString("QListWidget{background:transparent;border:0} QListWidget::item{color:transparent} "
             "QFrame#reportCard{border-radius:16px;background:%1;border:1px solid %2}")
             .arg(light?"#f2f4f7":"#2b3037",light?"#d8dfe7":"#424a54"));
-        detail=new QTextBrowser;
+        detail=new SettingsDocument<QTextBrowser>;
         detail->setFrameShape(QFrame::NoFrame);
         detail->setStyleSheet("QTextBrowser{background:transparent;border:none;font-size:23px}");
         detail->document()->setDocumentMargin(16);

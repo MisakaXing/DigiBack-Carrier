@@ -16,10 +16,14 @@ class BatteryTelemetryTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.profile = Path(directory.name) / "calibration.json"
         self.soc = self.profile.with_name("soc.json")
+        self.adc_state = self.profile.with_name("adc.json")
         replacement = patch.object(adc, "VOLTAGE_CALIBRATION", self.profile)
         replacement.start()
         self.addCleanup(replacement.stop)
         replacement = patch.object(adc, "SOC_STATE", self.soc)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+        replacement = patch.object(adc, "ADC_STATE", self.adc_state)
         replacement.start()
         self.addCleanup(replacement.stop)
 
@@ -47,18 +51,25 @@ class BatteryTelemetryTest(unittest.TestCase):
                 self.assertEqual(adc.protocol(), name)
 
     def test_input_power_without_net_charge_uses_external_supply_state(self):
-        for phase, current, label, external in [
-                (3, 0, "电池没有在充电", True), (3, -120, "电池没有在充电", True),
-                (3, 415, "恒流充电", False), (7, 0, "已充满", False)]:
+        for phase, current, charge_mw, discharge_mw, label, external in [
+                (3, 0, 0, 0, "电池没有在充电", True),
+                (3, -120, 0, 1440, "电池没有在充电", True),
+                (3, 415, 4980, 0, "恒流充电", False),
+                (7, 0, 0, 0, "已充满", False)]:
+            registers = {0x14: 0x20, 0x2f: 0, 0x2e: 0x80, 0x3b: 12000, 0x33: current}
             with self.subTest(phase=phase, current=current), \
                     patch.object(adc, "check_chip"), \
                     patch.object(adc, "transfer", return_value=bytes([1, phase << 5])), \
                     patch.object(adc, "protocol", return_value="无快充协议"), \
                     patch.object(adc, "maintain_charger_configuration"), \
-                    patch.object(adc, "battery_measurements", return_value={"battery_milliamps": current}):
+                    patch.object(adc, "read", side_effect=lambda reg, *args, **kwargs: registers[reg]):
                 result = adc.sample()
                 self.assertEqual((result["status"], result["external_power_only"]), (label, external))
                 self.assertEqual(result["charging"], current > 0)
+                self.assertEqual(result["battery_milliamps"], current)
+                self.assertEqual(result["charge_milliwatts"], charge_mw)
+                self.assertEqual(result["discharge_milliwatts"], discharge_mw)
+                self.assertNotIn("raw_discharge_milliwatts", result)
 
     def test_reports_measured_signed_battery_current(self):
         for input_present, ibat_enabled, current in [(True, False, 542), (False, True, -256), (False, False, 0)]:
@@ -73,6 +84,114 @@ class BatteryTelemetryTest(unittest.TestCase):
                 self.assertEqual(state.get("discharge_milliwatts"), 3014 if ibat_enabled else 0 if input_present else None)
                 if input_present or ibat_enabled:
                     read.assert_any_call(0x33, 2, signed=True)
+
+    def test_unplugged_ibat_only_reports_power_from_discharge_cluster(self):
+        for current, discharge_mw in [
+                (-500, 6000), (-150, 1800), (-149, None), (-57, None), (0, None), (30, None)]:
+            registers = {0x14: 0x20, 0x2f: 0, 0x2e: 0x80, 0x3b: 12000, 0x33: current}
+            with self.subTest(current=current), \
+                    patch.object(adc, "read", side_effect=lambda reg, *args, **kwargs: registers[reg]):
+                result = adc.battery_measurements(False)
+                self.assertEqual(result["millivolts"], 12000)
+                self.assertNotIn("charge_milliamps", result)
+                self.assertNotIn("charge_milliwatts", result)
+                if discharge_mw is None:
+                    self.assertEqual(result["adc_milliamps"], current)
+                    self.assertNotIn("battery_milliamps", result)
+                    self.assertNotIn("discharge_milliwatts", result)
+                    self.assertNotIn("raw_discharge_milliwatts", result)
+                else:
+                    self.assertEqual(result["battery_milliamps"], current)
+                    self.assertEqual(result["discharge_milliwatts"], discharge_mw)
+                    self.assertEqual(result["raw_discharge_milliwatts"], discharge_mw)
+
+    def test_battery_polls_clear_averaging_and_restore_only_the_saved_bits(self):
+        for preference in (0, 4, 8, 12):
+            self.adc_state.unlink(missing_ok=True)
+            registers = {0x1b: 0x80, 0x2e: 0xa0 | preference, 0x14: 0x20,
+                         0x2f: 0, 0x3b: 12000, 0x33: -500}
+            writes = []
+
+            def read(reg, *args, **kwargs):
+                if reg == 0x2e and registers[reg] & 0xc0 == 0xc0:
+                    registers[reg] &= ~0x80  # One-shot conversion completes.
+                if reg == 0x33 and not registers[0x1b] & 0x07:
+                    self.assertEqual(registers[0x2e], 0x80)
+                return registers[reg]
+
+            def write(address, register, value):
+                self.assertEqual((address, register), ("w2@0x6b", "0x2e"))
+                writes.append(int(value, 16))
+                registers[0x2e] = writes[-1]
+
+            with self.subTest(preference=preference), patch.object(adc, "check_chip"), \
+                    patch.object(adc, "read_charger", side_effect=lambda *args: bytes([registers[0x1b], 0])), \
+                    patch.object(adc, "read", side_effect=read), \
+                    patch.object(adc, "transfer", side_effect=write), patch.object(adc.time, "sleep"), \
+                    patch.object(adc, "protocol"), patch.object(adc, "maintain_charger_configuration"):
+                self.assertEqual(adc.sample()["discharge_milliwatts"], 6000)
+                self.assertEqual(writes, [0x80 | preference] + ([0x80, 0, 0xc0, 0x80] if preference else []))
+                writes.clear()
+                self.assertEqual(adc.sample()["discharge_milliwatts"], 6000)
+                self.assertEqual(writes, [])
+
+                registers[0x2e] = 0xac  # Averaging bits reappear after a charger reset.
+                self.assertEqual(adc.sample(startup=True)["discharge_milliwatts"], 6000)
+                self.assertEqual(writes, [0x8c, 0x80, 0, 0xc0, 0x80])
+
+                writes.clear()
+                registers.update({0x1b: 0x84, 0x2e: 0x90, 0x33: 0})
+                self.assertEqual(adc.sample()["discharge_milliwatts"], 0)
+                self.assertEqual(writes, [0x80] + ([0x88] if preference & adc.ADC_AVG else []))
+                self.assertEqual(registers[0x2e], 0x80 | (preference & adc.ADC_AVG))
+
+    def test_averaging_clear_must_read_back_before_ibat_is_used(self):
+        registers = {0x2e: 0x88, 0x14: 0x20, 0x2f: 0, 0x3b: 12000}
+        with patch.object(adc, "read", side_effect=lambda reg, *args: registers[reg]) as read, \
+                patch.object(adc, "transfer") as transfer:
+            result = adc.battery_measurements(False)
+        transfer.assert_called_once_with("w2@0x6b", "0x2e", "0x80")
+        self.assertNotIn(0x33, [call.args[0] for call in read.call_args_list])
+        self.assertEqual(result["adc_millivolts"], 12000)
+        self.assertNotIn("discharge_milliwatts", result)
+
+    def test_unwritable_adc_state_preserves_charger_preference(self):
+        self.adc_state.mkdir()
+        registers = {0x2e: 0x80, 0x14: 0x20, 0x2f: 0, 0x3b: 12000, 0x33: -500}
+        with patch.object(adc, "read", side_effect=lambda reg, *args, **kwargs: registers[reg]), \
+                patch.object(adc, "transfer") as transfer:
+            self.assertEqual(adc.battery_measurements(False)["discharge_milliwatts"], 6000)
+            registers[0x2e] = 0x88
+            result = adc.battery_measurements(False)
+        transfer.assert_not_called()
+        self.assertEqual(result["adc_millivolts"], 12000)
+        self.assertNotIn("discharge_milliwatts", result)
+
+    def test_discharge_ema_uses_elapsed_time_without_filtering_soc_current(self):
+        registers = {0x2e: 0x80, 0x14: 0x20, 0x2f: 0, 0x3b: 12000}
+        with patch.object(adc, "check_chip"), patch.object(adc, "read_charger") as status, \
+                patch.object(adc, "protocol"), patch.object(adc, "maintain_charger_configuration"), \
+                patch.object(adc, "read", side_effect=lambda reg, *args, **kwargs: registers[reg]), \
+                patch.object(adc.time, "monotonic") as clock:
+            for now, input_bits, current, expected in [
+                    (100, 0, -500, 6000),
+                    (104, 0, -600, 6472),  # Exactly +20% is smoothed.
+                    (108, 0, -600, 6759),  # Eight seconds total, one time constant.
+                    (109, 0, -750, 9000),  # Larger changes pass straight through.
+                    (125, 0, -800, 9600),  # A long gap starts a new filter.
+                    (126, 2, 0, 0),
+                    (127, 0, -820, 9840),  # The plug resets the filter.
+            ]:
+                with self.subTest(now=now):
+                    clock.return_value = now
+                    status.return_value = bytes([input_bits, 0])
+                    registers[0x33] = current
+                    result = adc.sample()
+                    self.assertEqual(result["discharge_milliwatts"], expected)
+                    self.assertEqual(result["battery_milliamps"], current)
+                    self.assertEqual(json.loads(self.soc.read_text())["current"], current)
+                    if not input_bits:
+                        self.assertEqual(result["raw_discharge_milliwatts"], -12 * current)
 
     def test_restores_measurement_after_charger_reset(self):
         registers = {0x14: 0x16, 0x2f: 0xD0, 0x2e: 0x80, 0x3b: 12100, 0x33: -370}
@@ -163,7 +282,8 @@ class BatteryTelemetryTest(unittest.TestCase):
             result = adc.calibrate_voltage(12470)
         measure.assert_called_once_with(fresh=True)
         self.assertAlmostEqual(result["voltage_calibration_factor"], 0.9929925147316452)
-        with patch.object(adc, "read", return_value=0x20), \
+        registers = {0x2e: 0x80, 0x14: 0x20, 0x2f: 0, 0x33: -500}
+        with patch.object(adc, "read", side_effect=lambda reg, *args, **kwargs: registers[reg]), \
                 patch.object(adc, "battery_voltage", return_value=12558):
             state = adc.battery_measurements(False)
         self.assertEqual((state["adc_millivolts"], state["millivolts"]), (12558, 12470))
@@ -203,14 +323,39 @@ class BatteryTelemetryTest(unittest.TestCase):
             self.assertEqual(adc.sample(startup=True)["estimate"], 1)
             measure.assert_called_once_with(False, fresh=True)
 
+    def test_startup_ibat_read_errors_keep_fresh_voltage(self):
+        for ibat_response in ("0x00", "0x00 invalid", OSError("IBAT read failed"),
+                              subprocess.TimeoutExpired("i2ctransfer", 2),
+                              subprocess.CalledProcessError(1, "i2ctransfer")):
+            with self.subTest(ibat_response=ibat_response), \
+                    patch.object(adc, "check_chip"), \
+                    patch.object(adc, "battery_voltage", return_value=9680) as voltage, \
+                    patch.object(adc.time, "sleep"), \
+                    patch.object(adc.subprocess, "check_output", side_effect=[
+                        "0x00 0x00", "0x80", "0x20", "0x00", *([ibat_response] * 3),
+                    ]) as command:
+                self.adc_state.write_text('{"averaging":0,"discharge":[1,6000]}')
+                previous = self.adc_state.read_bytes()
+                result = adc.sample(startup=True)
+                voltage.assert_called_once_with(fresh=True, control=0x80)
+                self.assertEqual(command.call_args.args[0][-3:], ["w1@0x6b", "0x33", "r2"])
+                self.assertEqual(result["adc_millivolts"], 9680)
+                self.assertEqual(result["millivolts"], 9680)
+                self.assertEqual(result["estimate"], 0)
+                self.assertEqual(self.adc_state.read_bytes(), previous)
+                for key in ("battery_adc_error", "adc_milliamps", "battery_milliamps",
+                            "charge_milliamps", "charge_milliwatts", "discharge_milliwatts",
+                            "raw_discharge_milliwatts"):
+                    self.assertNotIn(key, result)
+
     def test_runtime_remeasures_zero_before_reporting_it(self):
         with patch.object(adc, "read", return_value=0), patch.object(adc, "transfer"), \
                 patch.object(adc, "battery_voltage", side_effect=[9680, 9820]) as voltage:
             self.assertEqual(adc.battery_measurements(False)["estimate"], 1)
-            self.assertEqual(voltage.call_args.kwargs, {"fresh": True})
+            self.assertTrue(voltage.call_args.kwargs["fresh"])
 
     def test_startup_sets_resolution_and_termination_without_resetting_charger(self):
-        registers = {0x14: 0x16, 0x2e: 0x3c, 0x09: 0x65, 0x10: 0x95, 0x0f: 0xa2}
+        registers = {0x14: 0x16, 0x1b: 0x80, 0x2e: 0x3c, 0x09: 0x65, 0x10: 0x95, 0x0f: 0xa2}
         writes = []
 
         def write(address, register, value):
@@ -226,7 +371,7 @@ class BatteryTelemetryTest(unittest.TestCase):
                 "discharge_measurement": True, "adc_sample": 0,
                 "termination_milliamps": 80, "termination_enabled": True,
             })
-            self.assertEqual(writes, [(0x14, 0x36), (0x2e, 0x0c), (0x10, 0x9d), (0x09, 0x22)])
+            self.assertEqual(writes, [(0x14, 0x36), (0x10, 0x9d), (0x09, 0x22), (0x2e, 0x0c), (0x2e, 0)])
             writes.clear()
             adc.maintain_charger_configuration()
             self.assertEqual(writes, [(0x10, 0x9d)])

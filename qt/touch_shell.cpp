@@ -5,6 +5,8 @@
 #include "album_share.h"
 #include "option_wheel.h"
 #include "settings_widgets.h"
+#include "settings_motion_snapshot.h"
+#include "settings_reveal_xcb.h"
 #include "settings_scroll.h"
 #include "appliance_settings.h"
 #include "web_control.h"
@@ -15,8 +17,13 @@
 #include "power_menu.h"
 #include "board_self_test.h"
 #include "diagnostic_history.h"
+#include "battery_runtime.h"
 #include <QtWidgets>
 #include <QWindow>
+#include <QBackingStore>
+#include <QPaintEngine>
+#include <QPlatformSurfaceEvent>
+#include <QDebug>
 #include <QJsonArray>
 #include <QDeadlineTimer>
 #include <QJsonDocument>
@@ -28,6 +35,7 @@
 #include <cmath>
 #include <atomic>
 #include <memory>
+#include <optional>
 
 namespace {
 const QString blue="#0089ff";
@@ -122,6 +130,7 @@ QIcon glyph(const QString &name,bool light=false) {
 class Capsule:public QPushButton {
 public:
     QString symbol,title,detail;QColor dot;bool working=false,storageUnavailable=false,externalPowerOnly=false;int angle=0;int batteryPercent=-1;
+    QString batteryRuntimeText;
     Capsule(QString s,QString label,QWidget *p):QPushButton(p),symbol(s),title(label){
         setAccessibleName(s=="battery"?QString("电池"):label);
         setFocusPolicy(Qt::StrongFocus);
@@ -297,6 +306,16 @@ protected:
                 top+=metrics.lineSpacing();
             }
         }else p.drawText(detailBand,Qt::AlignHCenter|Qt::AlignTop,detail);
+        if(symbol=="battery"&&!batteryRuntimeText.isEmpty()){
+            const int inset=8;
+            const QRectF runtimeBand(inset,height()*.745,width()-2*inset,33*k);
+            int pixels=qMax(1,qRound(20*k));
+            f.setPixelSize(pixels);
+            while(pixels>1&&QFontMetrics(f).horizontalAdvance(batteryRuntimeText)>runtimeBand.width())
+                f.setPixelSize(--pixels);
+            p.setFont(f);p.setPen(QColor(light?"#53667c":"#aebbc9"));
+            p.drawText(runtimeBand,Qt::AlignCenter|Qt::TextSingleLine,batteryRuntimeText);
+        }
     }
 };
 class BatteryCapsule final:public Capsule {
@@ -415,9 +434,21 @@ void kinetic(QAbstractScrollArea *area){QScroller::grabGesture(area->viewport(),
 class SettingsModuleButton final : public QPushButton {
     bool tracking=false, moved=false, returning=false;
     QPointF start, last;
+    QElapsedTimer touchClock;
+    bool releasedOverOtherRow() const {
+        if(rect().contains(mapFromGlobal(last.toPoint()))||!parentWidget())return false;
+        // Preserve tolerance in the neutral gap, never activate the previous
+        // row if the release is geometrically over a different visible row.
+        const auto rows=parentWidget()->findChildren<QPushButton *>(
+            QStringLiteral("moduleEntry"),Qt::FindDirectChildrenOnly);
+        for(auto *row:rows)
+            if(row!=this&&row->isVisible()&&row->rect().contains(row->mapFromGlobal(last.toPoint())))return true;
+        return false;
+    }
 public:
-    std::function<void(QEvent::Type,const QPoint &)> returnPage;
+    std::function<void(QEvent::Type,const QPoint &,qint64)> returnPage;
     std::function<bool()> sidebarScrollable;
+    std::function<bool()> stopSidebarCoast;
     std::function<void()> tapFeedback;
     SettingsModuleButton(){
         setAttribute(Qt::WA_AcceptTouchEvents);
@@ -440,33 +471,36 @@ protected:
         if(!points.isEmpty())last=points.first().screenPos();
 #endif
         if(type==QEvent::TouchBegin){
+            touchClock.start();
             tracking=points.size()==1&&rect().contains(mapFromGlobal(last.toPoint()));
-            moved=returning=false;
+            returning=false;
+            if(stopSidebarCoast)stopSidebarCoast();
+            moved=false; // Stopping prior inertia is not movement of this finger.
             start=last;
-            setDown(tracking);
+            setDown(tracking&&!moved);
         }else if(tracking){
             if(type==QEvent::TouchCancel||points.size()>1){
                 tracking=false;
                 setDown(false);
-                if(returning)returnPage(QEvent::TouchCancel,last.toPoint());
+                if(returning)returnPage(QEvent::TouchCancel,last.toPoint(),touchClock.elapsed());
                 returning=false;
             }else{
                 const auto delta=last-start;
                 const bool scroll=sidebarScrollable&&sidebarScrollable();
                 if(!returning&&returnPage&&(scroll?qAbs(delta.y()):-delta.y())>32&&qAbs(delta.y())>qAbs(delta.x())*1.45){
                     returning=true;
-                    returnPage(QEvent::TouchBegin,start.toPoint());
+                    returnPage(QEvent::TouchBegin,start.toPoint(),0);
                 }
                 moved|=returning||QLineF(start,last).length()>24||
                     !rect().adjusted(-14,-14,14,14).contains(mapFromGlobal(last.toPoint()));
                 if(type==QEvent::TouchUpdate){
                     setDown(!moved);
-                    if(returning)returnPage(type,last.toPoint());
+                    if(returning)returnPage(type,last.toPoint(),touchClock.elapsed());
                 }else{
                     tracking=false;
                     setDown(false);
-                    if(returning)returnPage(type,last.toPoint());
-                    else if(!moved&&isEnabled()){
+                    if(returning)returnPage(type,last.toPoint(),touchClock.elapsed());
+                    else if(!moved&&isEnabled()&&!releasedOverOtherRow()){
                         if(tapFeedback)tapFeedback();
                         click();
                     }
@@ -502,17 +536,73 @@ protected:
     }
 };
 
+class OpaqueSettingsPage final : public QWidget {
+public:
+    using QWidget::QWidget;
+    std::function<void()> afterBackingPaint;
+
+    void setBackground(const QColor &color){
+        background=color.toRgb();
+        background.setAlpha(255);
+        setAttribute(Qt::WA_OpaquePaintEvent);
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *)override{
+        bool backingPaint=false;
+        {
+            QPainter painter(this);
+            // The paint system clips this to the dirty region. Fill even when
+            // Qt skips propagating the parent's backing-store background.
+            painter.fillRect(rect(),background);
+            if(afterBackingPaint&&painter.isActive()){
+                auto *store=backingStore();
+                backingPaint=store&&painter.paintEngine()->paintDevice()==store->paintDevice();
+            }
+        }
+        if(backingPaint)afterBackingPaint();
+    }
+
+private:
+    QColor background;
+};
+
+class SettingsRevealStrip final : public QWidget {
+public:
+    explicit SettingsRevealStrip(QWidget *owner):QWidget(owner){
+        setObjectName("settingsFirstReveal");
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_OpaquePaintEvent);
+        setFocusPolicy(Qt::NoFocus);
+        hide();
+    }
+    QImage source;
+    int rows=0;
+    std::function<void()> firstPaint;
+protected:
+    void paintEvent(QPaintEvent *)override{
+        if(source.isNull())return;
+        {
+            QPainter p(this);
+            p.drawImage(QPoint(0,height()-rows),source);
+        }
+        if(firstPaint)std::exchange(firstPaint,{})();
+    }
+};
+
 class Shell:public QWidget {
     TouchShellControls c;
     AlbumPhoto *albumPhoto;
     QWidget *photoPanel=nullptr;
-    QLabel *quickProtocol,*quickCharge; QLabel *photoName; QLabel *settingsBattery,*settingsVoltage,*settingsProtocol;
+    QLabel *quickProtocol,*quickCharge; QLabel *settingsBattery,*settingsVoltage,*settingsProtocol;
     QProcess batteryAdc,powerProc,displayPoll;
     ApplianceSettings *advanced=nullptr;
     QJsonObject batteryState;
     QTimer *batteryTimer=nullptr,*hardwareTimer=nullptr;
     bool displayAwake=true,sleepPowerCut=false,cutRetried=false;
     bool displayWasOff=false,ignoreDisplayPoll=false,displayCommandOn=false;
+    bool powerKeyReady=false,screenGuardRequested=false;
     QProcess displayCommand;
     int restoreBrightness=-1;
     int resumeMode=0;
@@ -524,56 +614,84 @@ class Shell:public QWidget {
     int deferredMode=-1;
     bool startContinuous=false;
     QDeadlineTimer startAfter;
-    bool webSinglePending=false;
-    QDeadlineTimer webSingleTimeout;
     QElapsedTimer armFailureAnimation;
     QString armRejection;
+    QElapsedTimer bridgeAge;
+    FirewireBridge::State bridgeState=FirewireBridge::State::Unknown;
     QLabel *modeDescription;
     TouchSettings::ErrorDetails *workError,*storageError;
     QLabel *workCpuTemperature;
     QString powerError;
     QPushButton *flipButton;
     QLabel *screenSun=nullptr,*settingsBrightness=nullptr,*sleepLimit=nullptr;
+    QLabel *touchWakeNote=nullptr;
     QPointer<TouchSettings::OperationDialog> shutdownFeedback;
     QComboBox *sleepValues;
     QWidget *screenControls,*sleepWheel;
     QComboBox *orientationValues=nullptr;
     StatusGauge *batteryGauge,*chargeGauge,*internalGauge,*sdGauge;
     QWidget *batteryDetails;
-    QGraphicsOpacityEffect *chargeOpacity;
-    QVariantAnimation chargeTransition;
     static constexpr int batteryGaugeStackHeight=290;
-    static constexpr double chargingGaugeMaxWatts=12.;
-    static constexpr double dischargingGaugeMaxWatts=20.;
-    double lastBatteryVolts=-1.,lastBatteryWatts=-1.;
-    void displayBatteryReadings(const QJsonObject &state,bool connected){
-        if(connected!=battery->plugged)lastBatteryWatts=-1.;
+    double lastBatteryVolts=-1.;
+    std::optional<double> lastBatteryWatts;
+    BatteryRuntime batteryRuntime;
+    QElapsedTimer batteryRuntimeClock;
+    static QString batteryRuntimeLabel(const BatteryRuntimeReading &reading){
+        if(reading.flow==BatteryFlow::Outlet)return {};
+        const bool charging=reading.flow==BatteryFlow::Charging;
+        const QString suffix=charging?"充满":"续航";
+        const auto minutes=reading.minutes;
+        if(!minutes)return "估算中";
+        if(!*minutes)return charging?"10 分钟内充满":"续航不足 10 分钟";
+        if(*minutes<60)return QString("约 %1 分钟%2").arg(*minutes).arg(suffix);
+        if(*minutes%60==0)return QString("约 %1 小时%2").arg(*minutes/60).arg(suffix);
+        return QString("约 %1 小时 %2 分%3").arg(*minutes/60).arg(*minutes%60).arg(suffix);
+    }
+    void displayBatteryReadings(const QJsonObject &state,bool connected,bool full=false){
+        if(connected!=battery->plugged)lastBatteryWatts.reset();
         const auto voltage=state["millivolts"];
-        const auto power=state[connected?"charge_milliwatts":"discharge_milliwatts"];
+        const auto charging=state["charge_milliwatts"],discharging=state["discharge_milliwatts"];
+        std::optional<double> watts;
+        if(charging.isDouble()||discharging.isDouble())
+            watts=(charging.toDouble()-discharging.toDouble())/1000.;
         if(voltage.isDouble())lastBatteryVolts=voltage.toDouble()/1000.;
-        if(power.isDouble())lastBatteryWatts=power.toDouble()/1000.;
+        if(watts)lastBatteryWatts=watts;
         const bool staleVoltage=!voltage.isDouble()&&lastBatteryVolts>=0;
-        const bool stalePower=!power.isDouble()&&lastBatteryWatts>=0;
         const QString voltageText=lastBatteryVolts>=0?QString::number(lastBatteryVolts,'f',2)+" V":"—";
-        const QString powerText=lastBatteryWatts>=0?QString::number(lastBatteryWatts,'f',1)+" W":"—";
         batteryGauge->setReading(voltageText,battery->batteryPercent/100.,staleVoltage);
-        const double powerScale=connected?chargingGaugeMaxWatts:dischargingGaugeMaxWatts;
-        chargeGauge->setReading(powerText,lastBatteryWatts/powerScale,stalePower);
+        chargeGauge->setPowerReading(lastBatteryWatts,connected,!watts&&lastBatteryWatts.has_value());
         QString detail=lastBatteryVolts>=0?QString::number(lastBatteryVolts,'f',3)+" V":"—";
         if(staleVoltage)detail+=" · 上次";
         settingsVoltage->setText(detail);
-    }
-    void setChargerConnected(bool connected){
-        chargeGauge->setStyle(connected?"充电功率":"放电功率",QColor(connected?"#28b66c":"#258eff"));
-        chargeTransition.stop();
-        if(quickAnchor!=battery){
-            chargeOpacity->setOpacity(1.);
-            return;
+        if(!batteryRuntimeClock.isValid())batteryRuntimeClock.start();
+        const auto reading=batteryRuntime.update(battery->batteryPercent,watts,connected,full,batteryRuntimeClock.elapsed());
+        const bool outlet=reading.flow==BatteryFlow::Outlet;
+        battery->setChargerActive(reading.flow==BatteryFlow::Charging);
+        const QString runtime=batteryRuntimeLabel(reading);
+        if(battery->externalPowerOnly!=outlet||battery->batteryRuntimeText!=runtime){
+            battery->externalPowerOnly=outlet;
+            battery->batteryRuntimeText=runtime;
+            battery->update();
         }
-        chargeTransition.setStartValue(.25);
-        chargeTransition.setEndValue(1.);
-        chargeTransition.setDuration(TouchMotion::duration(245));
-        chargeTransition.start();
+        const QString status=outlet?(full?QString("已充满"):QString("外部供电")):settingsBattery->text();
+        QString description=battery->title+" 电池 · "+status;
+        if(!runtime.isEmpty())description+=" · "+runtime;
+        battery->setAccessibleDescription(description);
+    }
+    void batteryUnavailable(){
+        // A missing charger IC/helper is not an unplug or a 0% battery.
+        // Do not reuse the previous good "charging"/plug state as a live result.
+        batteryState={}; batteryRuntime.reset();
+        protectBattery(-1,0);
+        battery->batteryPercent=-1; battery->title="—"; battery->detail="电池状态未知";
+        battery->plugged=false; battery->setChargerActive(false); battery->externalPowerOnly=false;
+        battery->batteryRuntimeText.clear();
+        lastBatteryWatts.reset();lastBatteryVolts=-1.;
+        batteryGauge->setReading("—",-1.,false);
+        chargeGauge->setPowerReading(std::nullopt,false,false);
+        settingsVoltage->setText("—"); settingsBattery->setText("无法读取电池状态");
+        settingsProtocol->setText("—"); quickCharge->setText("无法读取电池状态");quickProtocol->setText("—");
+        battery->setAccessibleDescription("电池状态未知 · 无法读取充电芯片");battery->update();
     }
     QWidget *storageDials;
     CapsuleSegments *modes,*soundModes;
@@ -622,7 +740,6 @@ class Shell:public QWidget {
     void chooseMode(int selected){
         const auto next=static_cast<ShootMode>(selected);
         if(shutdownPending||turning||awaitingOff||state()["frame_receiving"].toBool())return;
-        if(next!=Single)webSinglePending=false;
         sleepPowerCut=false;
         deferredMode=-1;
         powerError.clear();
@@ -675,32 +792,27 @@ class Shell:public QWidget {
         auto *temperature=findChild<QSpinBox*>("wbTemperature");
         auto *tint=findChild<QSpinBox*>("wbTint");
         auto current=state();
-        const bool blocked=softwareUpdating()||shutdownPending||exporting||exportPending||turning||awaitingOff||
+        const bool blocked=softwareUpdating()||startupBatteryPending||shutdownPending||exporting||exportPending||turning||awaitingOff||
             bool(diagnostic)||current["frame_receiving"].toBool();
         const auto failure=[](const QString &reason){return QJsonObject{{"error",reason}};};
         if(action!="state"){
             if(blocked)return failure("机身正在执行其他操作");
             const auto value=request["value"];
-            if(action=="mode"){
-                const auto requested=value.toString();
+            if(action=="mode"||action=="single"){
+                const auto requested=action=="single"?QString("single"):value.toString();
                 if(requested=="off"&&!powerAvailable)return failure("后背供电控制暂不可用");
-                if(requested=="single")chooseMode(Single);
+                if(requested=="single"){
+                    if(mode!=Single||(powerAvailable&&!powerOn))chooseMode(Single);
+                }
                 else if(requested=="continuous")chooseMode(Continuous);
                 else if(requested=="off")chooseMode(PowerOff);
                 else return failure("未知拍摄模式");
-            }else if(action=="single"){
-                if(webSinglePending)return failure("正在等待单张预位");
-                if(mode!=Single||(powerAvailable&&!powerOn)){
-                    if(current["busy"].toBool())return failure("请等待当前拍摄完成");
-                    chooseMode(Single);
-                    webSinglePending=true;
-                    webSingleTimeout.setRemainingTime(18000);
-                    poll();
-                }else if(!armSingle()){
-                    return failure(armRejection.isEmpty()?"目前无法单次预位":armRejection);
-                }
             }else if(action=="arm"){
-                if(!armSingle())return failure(armRejection.isEmpty()?"目前无法单次预位":armRejection);
+                if((powerAvailable&&!powerOn)||!canArmSingle())return failure("请先选择单张，并等待后背空闲");
+                if(!armSingle()){
+                    const auto reason=armRejection.isEmpty()?state()["failure_detail"].toString():armRejection;
+                    return failure(reason.isEmpty()?QString("目前无法单次预位"):reason);
+                }
             }else if(action=="iso"){
                 const int selection=c.iso->findData(value.toInt(-1));
                 if(!c.setIso->isEnabled()||selection<0)return failure("当前后背无法使用该 ISO");
@@ -730,37 +842,52 @@ class Shell:public QWidget {
                 balances.append(QJsonObject{{"id",id},{"label",whiteBalance->itemText(i)}});
         }
         const auto descriptor=c.devices->currentData().toJsonObject();
-        const auto selectedMode=awaitingOff||(turning&&powerAction=="off")?PowerOff:mode;
-        const QString backModel=powerAvailable&&!powerOn?QString():descriptor["model"].toString();
+         const auto selectedMode=awaitingOff||(turning&&powerAction=="off")?PowerOff:mode;
+         const QString backModel=powerAvailable&&!powerOn?QString():descriptor["model"].toString();
+         auto capture=current["capture"];
+         if(capture.isObject()&&(shutdownPending||selectedMode==PowerOff)){
+             auto snapshot=capture.toObject();
+             snapshot["active"]=QJsonValue::Null;
+             snapshot["result"]=QJsonValue::Null;
+             capture=snapshot;
+         }
         return {{"model",backModel},{"work",work->title},{"battery",battery->batteryPercent},
                 {"storage",storage->title+" · "+storage->detail},
                 {"home",QJsonObject{{"light",prefs.value("lightTheme",false).toBool()},
                     {"back_title",back->title},{"back_detail",back->detail},
-                    {"work_detail",webSinglePending?QString("等待单张预位"):work->detail},
-                    {"work_busy",work->working||webSinglePending},{"work_ring",work->workRingColor.name()},
+                    {"work_detail",work->detail},
+                    {"work_busy",work->working},{"work_ring",work->workRingColor.name()},
                     {"assist",assist->detail},{"charging",battery->working},
                     {"storage_title",storage->title},{"storage_detail",storage->detail},
                     {"storage_fault",storage->storageUnavailable},{"screen",screen->detail}}},
                 {"medium",prefs.value("medium","internal").toString()},
+                 {"photo_revision",current["photo_revision"]},
+                 {"capture",capture},
                 {"mode",selectedMode==Continuous?"continuous":selectedMode==Single?"single":"off"},
-                {"mode_allowed",!blocked},{"arm_allowed",!blocked&&canArmSingle()},
+                {"mode_allowed",!blocked},{"off_allowed",!blocked&&powerAvailable},
+                {"arm_allowed",!blocked&&(!powerAvailable||powerOn)&&canArmSingle()},
+                 {"arm_status",(!armRejection.isEmpty()||current["arm_failed"].toBool())?"failed":
+                    (current["ready"].toBool()||current["frame_receiving"].toBool())?"ready":
+                    current["listening"].toBool()?"pending":current["single_armed_once"].toBool()?"finished":"idle"},
                 {"iso_allowed",!blocked&&c.setIso->isEnabled()},{"wb_allowed",!blocked&&whiteBalance},
                 {"iso",c.iso->currentData().toInt()},{"isos",isos},{"white_balances",balances},
                 {"wb_id",whiteBalance?whiteBalance->currentData().toString():QString()},
                 {"temperature",temperature?temperature->value():5500},{"tint",tint?tint->value():0},
                 {"failure",armRejection.isEmpty()?current["failure_detail"].toString():armRejection}};
     }
-    int workQuickHeight(bool failed)const{return qMin((failed?620:490)+(cpuTemperature>=0?78:0),height()-44);}
+    int workQuickHeight(bool failed)const{return qMin((failed?620:490)+((cpuTemperature>=0||qEnvironmentVariableIntValue("PHASEONE_APPLIANCE_MANAGED")==1)?78:0),height()-44);}
     void workQuick(){showQuick("工作状态",{modes,modeDescription,workCpuTemperature,workError,soundModes},work);poll();}
 
     QPoint gridOrigin,gridLast;
     bool gridMoved=false, gridTracking=false, gridAtTop=false, gridReturning=false;
     bool gridLongPressed=false, gallerySelecting=false;
     QTimer gridHold;
+    QElapsedTimer gridInputClock;
     QElapsedTimer galleryTouchStamp;
     QMap<QString,QJsonObject> gallerySelection;
     QString galleryMedium="internal";
     CapsuleSegments *gallerySource;
+    QGridLayout *galleryHeader;
     QPushButton *gallerySelect,*galleryShare,*galleryDelete;
     QStackedWidget *galleryFooter=nullptr;
     AlbumShare *albumSharing;
@@ -768,46 +895,49 @@ class Shell:public QWidget {
     QPersistentModelIndex gridPressed;
     qreal homeSpan=0;
     QPointF homeCenter;
+    QPointer<QObject> homePinchTarget;
     QPointer<QObject> zoomTapTarget;
     QPoint zoomTapStart,zoomTapLast;
     bool zoomTapMoved=false;
-    QPushButton *photoPrevious=nullptr,*photoNext=nullptr;
-    void updatePhotoNavigation(){
-        const int row=gallery->currentIndex().row();
-        photoPrevious->setEnabled(galleryModel->neighbor(row,-1)>=0);
-        photoNext->setEnabled(galleryModel->neighbor(row,1)>=0);
-    }
     void adjacentPhoto(int direction){
-        showAlbumPhoto(galleryModel->index(galleryModel->neighbor(gallery->currentIndex().row(),direction)));
+        const int from=galleryModel->itemForId(albumPhoto->targetId());
+        const int next=galleryModel->neighbor(from,direction);
+        if(next>=0)showAlbumPhoto(galleryModel->index(next),direction);
     }
-    void showAlbumPhoto(const QModelIndex &index){
-        if(!galleryModel->photo(index.row()))return;
-        gallery->setCurrentIndex(index);
-        gallery->scrollTo(index,QAbstractItemView::EnsureVisible);
+    void showAlbumPhoto(const QModelIndex &index,int direction=0){
+        const auto *entry=galleryModel->photo(index.row());
+        if(!entry)return;
+        if(!direction){
+            gallery->setCurrentIndex(index);
+            gallery->scrollTo(index,QAbstractItemView::EnsureVisible);
+        }
+        QScroller::scroller(gallery->viewport())->stop();
         photoPanel->setGeometry(galleryPage->rect());
         photoPanel->show();photoPanel->raise();
         photoPanel->layout()->activate();
         galleryThumbnails.stop();
         if(thumbnailCancel)thumbnailCancel->store(true);
-        photoName->clear();
-        updatePhotoNavigation();
-        const auto sources=index.data(Qt::UserRole+1).toJsonObject();
-        albumPhoto->open(index.data(Qt::UserRole).toString(),sources["raw"].toString());
-        if(TouchMotion::reduced()){photoPanel->move(0,0);return;}
-        auto *slide=new QPropertyAnimation(photoPanel,"pos",photoPanel);
-        slide->setDuration(180);slide->setStartValue(QPoint(44,0));slide->setEndValue(QPoint());
-        slide->setEasingCurve(QEasingCurve::OutCubic);slide->start(QAbstractAnimation::DeleteWhenStopped);
+        albumPhoto->open(*entry,galleryImages.object(entry->key()),direction);
+        albumPhoto->setFocus();
     }
     void returnToGrid(){
+        const int displayed=galleryModel->itemForId(albumPhoto->displayedId());
+        if(displayed>=0){
+            const auto index=galleryModel->index(displayed);
+            gallery->setCurrentIndex(index);
+            gallery->scrollTo(index,QAbstractItemView::EnsureVisible);
+        }
         photoPanel->hide();albumPhoto->clear();gallery->setFocus();
         scheduleAlbumThumbnails();
     }
     void refreshGallerySelection(){
+        invalidatePagePixels(galleryPage,"gallery selection changed");
+        gallerySelect->setChecked(gallerySelecting);
         gallerySelect->setText(gallerySelecting?"完成":"选择");
         galleryShare->setText(QString("共享 · %1").arg(gallerySelection.size()));
         const bool hasSelection=gallerySelecting&&!gallerySelection.isEmpty();
         galleryFooter->setCurrentIndex(hasSelection?1:0);
-        gallery->viewport()->update();
+        gallery->invalidateTiles();
     }
     QJsonArray selectedGalleryPhotos()const{
         QJsonArray chosen;
@@ -816,7 +946,7 @@ class Shell:public QWidget {
     }
     void galleryFilesChanged(){
         clearGallerySelection();
-        loadGallery();
+        loadGallery(false);
     }
     void clearGallerySelection(){
         gallerySelecting=false;
@@ -824,10 +954,12 @@ class Shell:public QWidget {
         refreshGallerySelection();
     }
     void activateGalleryItem(const QModelIndex &index,bool select=false){
-        if(!galleryModel->photo(index.row()))return;
+        const auto *entry=galleryModel->photo(index.row());
+        if(!entry||shownAlbumKey.isEmpty()||((select||gallerySelecting)&&!gallerySelect->isEnabled()))return;
+        gallery->setCurrentIndex(index);
         if(!gallerySelecting&&!select){showAlbumPhoto(index);return;}
         gallerySelecting=true;
-        const auto key=index.data(Qt::UserRole).toString();
+        const auto key=entry->id();
         if(!select&&gallerySelection.contains(key))gallerySelection.remove(key);
         else gallerySelection.insert(key,index.data(Qt::UserRole+1).toJsonObject());
         refreshGallerySelection();
@@ -838,14 +970,23 @@ class Shell:public QWidget {
         const auto pos=viewport->mapFromGlobal(global);
         gridLast=global;
         if(type==QEvent::TouchBegin){
+            // Qt's default timestamp is zero: supply elapsed input time so
+            // QScroller can compute release velocity on Qt 5 as well.
+            if(!gridInputClock.isValid())gridInputClock.start();
             gridLongPressed=gridReturning=false;
             gridTracking=true;
             gridMoved=scroller->state()==QScroller::Scrolling||scroller->state()==QScroller::Dragging;
             gridAtTop=!gridMoved&&gallery->verticalScrollBar()->value()==gallery->verticalScrollBar()->minimum();
             gridOrigin=global;
             gridPressed=gallery->indexAt(pos);
-            scroller->handleInput(QScroller::InputPress,pos);
+            scroller->handleInput(QScroller::InputPress,pos,gridInputClock.elapsed());
             if(gridPressed.isValid()&&!gridMoved)gridHold.start();
+            // Prime at the top edge before GalleryPointer forwards its
+            // delayed synthetic TouchBegin on a downward close gesture.
+            // Leave ordinary thumbnail taps/scrolls below this band alone.
+            if(gridAtTop&&activePage==galleryPage&&!settlingPage&&
+               pos.y()>=0&&pos.y()<qMin(72,viewport->height()/8))
+                queuePagePixels(galleryPage);
             return;
         }
         if(!gridTracking)return;
@@ -863,12 +1004,19 @@ class Shell:public QWidget {
             }
         }
         if(gridReturning)pageTouch(type,global);
-        else if(!gridLongPressed&&type==QEvent::TouchUpdate&&gridMoved)scroller->handleInput(QScroller::InputMove,pos);
-        else if(!gridLongPressed&&type==QEvent::TouchEnd&&gridMoved)scroller->handleInput(QScroller::InputRelease,pos);
+        else if(!gridLongPressed&&type==QEvent::TouchUpdate&&gridMoved)
+            scroller->handleInput(QScroller::InputMove,pos,gridInputClock.elapsed());
+        else if(!gridLongPressed&&type==QEvent::TouchEnd&&gridMoved)
+            scroller->handleInput(QScroller::InputRelease,pos,gridInputClock.elapsed());
         else if(type!=QEvent::TouchUpdate)scroller->stop();
+        if(!gridReturning&&preparedPage==galleryPage&&!settlingPage&&
+           (type!=QEvent::TouchUpdate||gridLongPressed||!gridAtTop||
+            (gridMoved&&qAbs(delta.x())>=qAbs(delta.y()))))
+            clearPagePixels();
         if(type!=QEvent::TouchUpdate){
             gridReturning=gridTracking=false;
-            if(!cancelled&&!gridLongPressed&&!gridMoved&&gridPressed.isValid())
+            if(!cancelled&&!gridLongPressed&&!gridMoved&&gridPressed.isValid()&&
+               gallery->indexAt(pos)==gridPressed)
                 activateGalleryItem(gridPressed);
         }
     }
@@ -876,35 +1024,388 @@ class Shell:public QWidget {
         const QString key=index?"sd":"internal";
         if(galleryMedium==key)return;
         returnToGrid();
+        rememberAlbumAnchor();
         galleryMedium=key;
         gallerySource->reflect(index);
         clearGallerySelection();
         loadGallery();
     }
+    void positionGallerySource(bool narrow){
+        gallerySelect->setMinimumSize(narrow?100:154,narrow?110:128);
+        galleryShare->setMinimumSize(narrow?120:264,narrow?110:128);
+        galleryDelete->setMinimumSize(narrow?120:264,narrow?110:128);
+        int row,column,rows,columns;
+        galleryHeader->getItemPosition(galleryHeader->indexOf(gallerySource),&row,&column,&rows,&columns);
+        if(bool(row)==narrow)return;
+        galleryHeader->removeWidget(gallerySource);
+        galleryHeader->addWidget(gallerySource,narrow?1:0,narrow?0:1,1,narrow?3:1);
+    }
 QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
     EmptyPhoto *empty;WorkCapsule *work;BatteryCapsule *battery;Capsule *back,*assist,*storage,*screen;QList<Capsule*> capsules;
-    QListView *gallery;
+    AlbumGridView *gallery;
     AlbumGridModel *galleryModel;
     AlbumTimeline *galleryTimeline;
     QLabel *galleryMonth,*galleryDateBubble;
     QLabel *galleryTitle,*quickTitle,*storageText,*screenText;
     QVBoxLayout *quickItems;
-    int galleryColumns=4;
     int visibleGalleryMonth=-1;
-    QTimer galleryThumbnails,galleryLayout;
-    QCache<QString,QPixmap> galleryImages{28*1024*1024};
+    QTimer galleryThumbnails,galleryLayout,galleryRefresh;
+    QCache<QString,AlbumCatalog::Image> galleryImages{28*1024*1024};
+    QCache<QString,QDeadlineTimer> galleryThumbnailFailures{512};
+    struct KnownAlbum {
+        QString key;
+        AlbumCatalog::Snapshot snapshot;
+        AlbumGridModel::Anchor anchor;
+    };
+    // Two in-process snapshots, one per source. A new process starts cold;
+    // no indexes or thumbnails are written to either volume.
+    QHash<QString,KnownAlbum> knownAlbums;
+    QString shownAlbumKey;
+    bool albumScanning=false;
     QThread *thumbnailWorker=nullptr;
     std::shared_ptr<std::atomic<bool>> thumbnailCancel;
     QSlider *brightness;QCheckBox *zebra,*peak;QPushButton *internalButton,*sdButton;
     TouchSettings::StatusMark *galleryMark,*rotationMark;
-    QSettings prefs=touchPreferences();QPropertyAnimation *animation=nullptr;QWidget *activePage=nullptr;
+    QSettings prefs=touchPreferences();QWidget *activePage=nullptr;
     QProcess frequencyPolicy;
     bool frequencyPolicyRequest=false;
     QPropertyAnimation quickSlide;
-    GpuCompositionLayer *composition=nullptr;
+    GpuCompositionLayer *composition=nullptr,*quickLayer=nullptr;
     QVariantAnimation pageComposition,quickComposition;
-    QWidget *compositedPage=nullptr;
-    QPoint composedPosition;
+    QTimer preparePage,prepareQuick,checkSettings;
+    TouchSettings::SettingsMotionSnapshot settingsSnapshot;
+    QStackedWidget *settingsModules=nullptr;
+    const int nativeSettingsMode=qEnvironmentVariableIntValue("PHASEONE_SETTINGS_FAST_NATIVE_COLD");
+    const bool fastNativeCold=nativeSettingsMode==1||nativeSettingsMode==2;
+    bool settingsPrewarmPending=nativeSettingsMode==2&&qEnvironmentVariableIntValue("PHASEONE_SETTINGS_NATIVE_PREWARM")==1;
+    OpaqueSettingsPage *opaqueSettingsPage=nullptr;
+    bool settingsLayoutDirty=true,settingsPreparationQueued=false,settingsPreparationDeferredForGesture=false;
+    enum : int { PrepareSettingsEvent=QEvent::User+24, TraceSettingsEvent=QEvent::User+25 };
+    const bool requestNativeSettingsReveal=nativeSettingsMode==2&&qEnvironmentVariableIntValue("PHASEONE_SETTINGS_REVEAL_STRIP_NATIVE")==1;
+    const bool enableNativeSettingsReveal=requestNativeSettingsReveal&&TouchSettings::SettingsRevealXcb::supportedPlatform();
+    const bool enableSettingsReveal=requestNativeSettingsReveal||
+        (nativeSettingsMode==2&&qEnvironmentVariableIntValue("PHASEONE_SETTINGS_REVEAL_STRIP")==1);
+    SettingsRevealStrip *settingsReveal=nullptr;
+    TouchSettings::SettingsRevealXcb nativeSettingsReveal;
+    QTimer revealWatchdog;
+    TouchSettings::SettingsMotionSnapshot revealState;
+    QSize revealRegion;
+    QPoint revealDestination;
+    enum class RevealPhase { Idle, Widget, NativeStrip, NativePainting, NativeRetire };
+    RevealPhase revealPhase=RevealPhase::Idle;
+    static constexpr int SettingsRevealEvent=QEvent::User+26;
+    QElapsedTimer settingsMotionClock;
+    struct SettingsMotionSample {
+        const char *stage,*result;
+        qint64 start,end;
+        int y;
+    };
+    SettingsMotionSample settingsMotionSamples[32];
+    int settingsMotionSampleCount=0;
+    qint64 settingsMotionMark()const{
+        return settingsMotionClock.isValid()?settingsMotionClock.nsecsElapsed()/1000:-1;
+    }
+    void recordSettingsMotion(const char *stage,qint64 start,const char *result,int y=0){
+        if(start<0||settingsMotionSampleCount==32)return;
+        settingsMotionSamples[settingsMotionSampleCount++]={stage,result,start,settingsMotionMark(),y};
+        if(settingsMotionSampleCount==1)
+            QCoreApplication::postEvent(this,new QEvent(QEvent::Type(TraceSettingsEvent)),Qt::LowEventPriority);
+    }
+    // The initial photo-preview pane has stable controls. Other modules
+    // can contain live status and asynchronous views and use native motion.
+    const char *settingsSnapshotRejection()const{
+        if(settingsModules->currentIndex()!=0)return "other-module";
+        using Snapshot=TouchSettings::SettingsMotionSnapshot;
+        const auto mismatch=settingsSnapshot.mismatch(settingsPage);
+        if(mismatch!=Snapshot::Mismatch::None)return Snapshot::name(mismatch);
+        if(!settingsSwitchesStill())return "switch-in-motion";
+        return nullptr;
+    }
+    bool settingsSwitchesStill()const{
+        for(auto *widget:settingsModules->currentWidget()->findChildren<QCheckBox *>())
+            if(auto *toggle=dynamic_cast<TouchSettings::Switch *>(widget))
+                if(toggle->motionInProgress())return false;
+        return true;
+    }
+    void queueSettingsPixels(){
+        if(settingsPreparationQueued)return;
+        settingsPreparationQueued=true;
+        // Coalesce lifecycle changes behind normal-priority events. QWidget
+        // rasterization stays on the GUI thread, outside the input handlers.
+        QCoreApplication::postEvent(this,new QEvent(QEvent::Type(PrepareSettingsEvent)),Qt::LowEventPriority);
+    }
+    const char *settingsIdleRejection()const{
+        if(!isVisible())return "shell-hidden";
+        if(!displayAwake)return "display-asleep";
+        if(tracking||dragging||settlingPage)return "page-motion";
+        if(activePage)return "active-page";
+        if(quick->isVisible())return "quick-visible";
+        if(!settingsPage->isHidden())return "settings-visible";
+        if(QApplication::activeModalWidget())return "modal";
+        if(work->working||(enableNativeSettingsReveal&&settingsPrewarmPending&&state()["busy"].toBool()))
+            return "capture-busy";
+        const auto *handle=window()->windowHandle();
+        if(!handle||!handle->isExposed())return "not-exposed";
+        return nullptr;
+    }
+    const char *settingsCompositionRejection()const{
+        if(!composition)return "no-gpu-layer";
+        if(!composition->usable())return "gpu-unusable";
+        if(TouchMotion::reduced())return "reduced-motion";
+        // Do not build a snapshot for a compositor that Settings may not start.
+        if(nativeSettingsMode==2)return "native-comparison";
+        if(fastNativeCold&&!composition->isValid())return "cold-context";
+        return nullptr;
+    }
+    const char *settingsRasterRejection()const{
+        if(const char *rejection=settingsCompositionRejection())return rejection;
+        if(settingsModules->currentIndex()!=0)return "other-module";
+        if(!settingsSwitchesStill())return "switch-in-motion";
+        if(hasLiveLayer(settingsPage))return "live-gl";
+        if(!TouchSettings::SettingsMotionSnapshot::fits(settingsPage->size()*settingsPage->devicePixelRatioF()))
+            return "pixel-budget";
+        return nullptr;
+    }
+    void prepareSettingsReveal(){
+        if(!enableSettingsReveal||TouchMotion::reduced())return;
+        const int count=qMin(TouchSettings::SettingsRevealXcb::maxRows,settingsPage->height());
+        const QSize region(settingsPage->width(),count);
+        const qreal ratio=settingsPage->devicePixelRatioF();
+        // The QWidget strip also requires exact row alignment.
+        if(count<8||ratio!=qFloor(ratio))return;
+        const QSize physical=region*ratio;
+        if(physical.isEmpty()||qint64(physical.width())*physical.height()>TouchSettings::SettingsRevealXcb::maxBytes/4)return;
+        QImage image(physical,QImage::Format_ARGB32_Premultiplied);
+        if(image.isNull())return;
+        image.setDevicePixelRatio(ratio);
+        image.fill(Qt::transparent);
+        const auto mark=settingsMotionMark();
+        const QRect bottom(0,settingsPage->height()-count,region.width(),count);
+        settingsPage->render(&image,QPoint(),QRegion(bottom),QWidget::DrawChildren);
+        if(settingsPage->size()!=size())return;
+        for(int y=0;y<image.height();++y){
+            const auto *line=reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            for(int x=0;x<image.width();++x)
+                if(qAlpha(line[x])!=255)return;
+        }
+        if(revealState.store(settingsPage,std::move(image))!=TouchSettings::SettingsMotionSnapshot::Mismatch::None)return;
+        revealRegion=region;
+        // The X child uses its parent's top edge as the clip. This includes
+        // the appliance's full-window central widget.
+        const bool preparedNative=enableNativeSettingsReveal&&ratio==1&&
+            nativeSettingsReveal.prepare(nativeRevealTarget(),revealState.pixels());
+        if(!preparedNative&&!settingsReveal)settingsReveal=new SettingsRevealStrip(this);
+        recordSettingsMotion("reveal.prepare",mark,preparedNative?"xcb-strip":"actual-strip",count);
+    }
+    bool settingsRevealFillsWindow()const{
+        return size()==window()->size()&&mapTo(window(),QPoint())==QPoint();
+    }
+    QWindow *nativeRevealTarget()const{
+        auto *handle=window()->windowHandle();
+        if(!handle||!handle->isExposed()||handle->devicePixelRatio()!=1||
+           settingsPage->devicePixelRatioF()!=1||!settingsRevealFillsWindow())return nullptr;
+        return handle;
+    }
+    bool revealActive()const{return revealPhase!=RevealPhase::Idle;}
+    void postSettingsReveal(){
+        QCoreApplication::postEvent(this,new QEvent(QEvent::Type(SettingsRevealEvent)),Qt::LowEventPriority);
+    }
+    void clearSettingsReveal(){
+        if(revealActive())QCoreApplication::removePostedEvents(this,SettingsRevealEvent);
+        revealWatchdog.stop();
+        nativeSettingsReveal.reset();
+        if(opaqueSettingsPage)opaqueSettingsPage->afterBackingPaint={};
+        revealState.clear();
+        revealRegion={};
+        revealPhase=RevealPhase::Idle;
+        if(settingsReveal){
+            settingsReveal->firstPaint={};
+            settingsReveal->hide();
+            settingsReveal->source={};
+        }
+    }
+    void finishSettingsReveal(bool showLive){
+        if(!revealActive())return;
+        const auto destination=revealDestination;
+        clearSettingsReveal();
+        if(showLive&&(settingsPage->isHidden()||settingsPage->pos()!=destination))showSettingsAt(destination);
+    }
+    void cancelSettingsReveal(){
+        const bool opening=revealActive();
+        clearSettingsReveal();
+        if(!opening||activePage==settingsPage)return;
+        pageComposition.stop();
+        settlingPage=nullptr;
+        tracking=dragging=trackingSettle=false;
+        directTouchTarget.clear();
+        settingsPage->hide();
+        settingsPage->move(0,-height());
+    }
+    void beginNativeRevealHandoff(){
+        if(revealPhase!=RevealPhase::NativeStrip)return;
+        revealPhase=RevealPhase::NativePainting;
+        opaqueSettingsPage->afterBackingPaint=[this]{nativeRevealPainted();};
+        showSettingsAt(revealDestination);
+    }
+    void nativeRevealPainted(){
+        if(revealPhase!=RevealPhase::NativePainting)return;
+        revealPhase=RevealPhase::NativeRetire;
+        recordSettingsMotion("reveal.paint",settingsMotionMark(),"live-settings",revealDestination.y());
+        // The remaining widgets paint and Qt flushes the backing store before
+        // this event runs. Keep the X child aligned until then.
+        postSettingsReveal();
+    }
+    bool startSettingsReveal(const QPoint &position){
+        const int visible=height()+position.y();
+        if(revealRegion.isEmpty()||!dragging||dragPage!=settingsPage||dragReturnOpen||
+           !displayAwake||work->working||QApplication::activeModalWidget()||TouchMotion::reduced()||
+           settingsLayoutDirty||visible<=0||visible>revealRegion.height())return false;
+        if(revealState.mismatch(settingsPage,revealRegion)!=TouchSettings::SettingsMotionSnapshot::Mismatch::None){
+            clearSettingsReveal();
+            return false;
+        }
+        const auto mark=settingsMotionMark();
+        revealDestination=position;
+        if(nativeSettingsReveal.ready()){
+            if(state()["busy"].toBool()||!nativeRevealTarget()||
+               !nativeSettingsReveal.move(visible-revealRegion.height())){
+                clearSettingsReveal();
+                return false;
+            }
+            revealPhase=RevealPhase::NativeStrip;
+            // Bound the overlay lifetime if low-priority dispatch or the
+            // live backing-store paint is suppressed. Moves never rearm it.
+            revealWatchdog.start();
+            postSettingsReveal();
+            recordSettingsMotion("reveal.begin",mark,"xcb-strip",position.y());
+            return true;
+        }
+        revealPhase=RevealPhase::Widget;
+        settingsReveal->source=revealState.pixels();
+        settingsReveal->rows=revealRegion.height();
+        settingsReveal->setGeometry(0,0,width(),visible);
+        settingsReveal->firstPaint=[this]{
+            recordSettingsMotion("reveal.paint",settingsMotionMark(),"actual-strip",revealDestination.y());
+            // QWidget backing-store flush completes before this posted event is serviced.
+            postSettingsReveal();
+        };
+        settingsReveal->raise();
+        settingsReveal->show();
+        recordSettingsMotion("reveal.begin",mark,"actual-strip",position.y());
+        return true;
+    }
+    void prewarmNativeSettings(){
+        if(!settingsPrewarmPending)return;
+        settingsPrewarmPending=false;
+        auto mark=settingsMotionMark();
+        const char *rejection=nullptr;
+        if(settingsModules->currentIndex()!=0)rejection="other-module";
+        else if(settingsPage->isWindow()||settingsPage->testAttribute(Qt::WA_NativeWindow))rejection="native-or-gl";
+        else{
+            for(auto *child:settingsPage->findChildren<QWidget *>()){
+                if(child->isVisibleTo(settingsPage)&&
+                   (child->isWindow()||child->testAttribute(Qt::WA_NativeWindow)||qobject_cast<QOpenGLWidget *>(child))){
+                    rejection="native-or-gl";
+                    break;
+                }
+            }
+        }
+        recordSettingsMotion("prewarm.guard",mark,rejection?rejection:"ready");
+        if(rejection)return;
+
+        // Hidden layout alone leaves pending resize events and first-show
+        // work in the scroll areas. Show only the startup pane, outside the
+        // parent's clip; placing it to the right also allows for layout growth.
+        // Do not dispatch the event loop with the page temporarily visible.
+        mark=settingsMotionMark();
+        const auto parked=settingsPage->pos();
+        const bool mouseTransparent=settingsPage->testAttribute(Qt::WA_TransparentForMouseEvents);
+        settingsPage->move(width(),0);
+        settingsPage->setAttribute(Qt::WA_TransparentForMouseEvents);
+        recordSettingsMotion("prewarm.clip",mark,"outside-shell",settingsPage->y());
+        mark=settingsMotionMark();
+        settingsPage->show();
+        recordSettingsMotion("prewarm.show",mark,"done",settingsPage->y());
+        mark=settingsMotionMark();
+        settingsPage->hide();
+        settingsPage->setAttribute(Qt::WA_TransparentForMouseEvents,mouseTransparent);
+        settingsPage->move(parked);
+        recordSettingsMotion("prewarm.hide",mark,"parked",settingsPage->y());
+        prepareSettingsReveal();
+    }
+    void captureSettingsPixels(){
+        auto mark=settingsMotionMark();
+        const char *idleRejection=settingsIdleRejection();
+        recordSettingsMotion("idle.guard",mark,idleRejection?idleRejection:"ready");
+        settingsPreparationDeferredForGesture=tracking&&!settlingPage;
+        if(idleRejection)return;
+        if(settingsLayoutDirty){
+            mark=settingsMotionMark();
+            settingsLayoutDirty=false;
+            settingsPage->setGeometry(0,-height(),width(),height());
+            settingsPage->ensurePolished();
+            if(settingsPage->layout())settingsPage->layout()->activate();
+            for(auto *child:settingsPage->findChildren<QWidget *>()){
+                if(!child->isVisibleTo(settingsPage))continue;
+                child->ensurePolished();
+                if(child->layout())child->layout()->activate();
+            }
+            recordSettingsMotion("idle.layout",mark,"ready");
+        }
+        prewarmNativeSettings();
+        mark=settingsMotionMark();
+        if(const char *rejection=settingsRasterRejection()){
+            recordSettingsMotion("idle.image",mark,rejection);
+            return;
+        }
+        const char *mismatch=settingsSnapshotRejection();
+        recordSettingsMotion("idle.image",mark,mismatch?mismatch:"match");
+        if(mismatch){
+            mark=settingsMotionMark();
+            settingsSnapshot.clear();
+            using Snapshot=TouchSettings::SettingsMotionSnapshot;
+            const auto result=settingsSnapshot.store(settingsPage,motionPixels(settingsPage));
+            const bool captured=result==Snapshot::Mismatch::None;
+            recordSettingsMotion("idle.capture",mark,captured?"stored":Snapshot::name(result));
+            if(mark>=0&&captured){
+                composition->setProperty("settingsSnapshotCaptureMs",(settingsMotionMark()-mark)/1000);
+                composition->setProperty("settingsSnapshotCaptures",++settingsCaptures);
+            }
+        }
+        if(settingsSnapshot.pixels().isNull()||!composition->isHidden())return;
+        mark=settingsMotionMark();
+        const bool uploaded=composition->prepareHiddenTexture(settingsSnapshot.pixels());
+        recordSettingsMotion("idle.texture",mark,uploaded?"ready":composition->isValid()?"unavailable":"no-context");
+    }
+    bool beginSettingsComposition(const QPoint &position){
+        auto mark=settingsMotionMark();
+        const char *rejection=settingsCompositionRejection();
+        if(!rejection)rejection=settingsLayoutDirty?"layout-dirty":settingsSnapshotRejection();
+        recordSettingsMotion("entrance.image",mark,rejection?rejection:"accepted",position.y());
+        if(rejection)return false;
+        preparePage.stop();
+        preparedPage=settingsPage;
+        preparedPixels=settingsSnapshot.pixels();
+        composedPosition=position;
+        mark=settingsMotionMark();
+        const bool presented=composition->presentTransparent(rect(),preparedPixels,QRect(position,settingsPage->size()));
+        const bool ready=presented&&preparedPage==settingsPage&&!preparedPixels.isNull();
+        recordSettingsMotion("entrance.gl",mark,ready?"initial-frame":presented?"invalidated":"failed",position.y());
+        if(!ready){
+            if(presented)composition->finish();
+            clearPagePixels();
+            return false;
+        }
+        compositedPage=settingsPage;
+        composition->setProperty("pageFallbackReason",QVariant());
+        if(mark>=0)composition->setProperty("settingsSnapshotHits",++settingsHits);
+        return true;
+    }
+    quint64 settingsCaptures=0,settingsHits=0;
+    QWidget *preparedPage=nullptr,*compositedPage=nullptr,*settlingPage=nullptr;
+    QImage preparedPixels;
+    QPoint composedPosition,quickPosition;
+    bool capturingPage=false,settleOpen=false;
     QProcess storageProc,boardProc,brightnessProc;QTimer brightnessCadence;QElapsedTimer brightnessInput;
     QProcess keyWatcher, shutdownProcess;
     QByteArray keyEvents;
@@ -912,6 +1413,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
     QPointer<BoardSelfTest> diagnostic;
     bool diagnosticCaptureBlock=false,diagnosticResume=false,diagnosticBackPower=false,shutdownPending=false;
     bool startupBatteryCheck=true,startupBatteryPending=true;
+    QTimer startupBatteryDeadline;
     int consecutiveEmptyBatterySamples=0;
     int cpuTemperature=-1;
     CapsuleAlert cpuAlert=CapsuleAlert::None;
@@ -927,83 +1429,404 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
     QElapsedTimer usbDisconnectDelay,internalRetry;
     int queuedBrightness=-1;
     QJsonObject store;QString storageCommand,lastStorageError,lastFailedStorageCommand;bool exporting=false,exportPending=false,endExportPending=false,usbSeen=false,storageBusy=false;
-    bool dragging=false,tracking=false,touch=false;
+    bool dragging=false,tracking=false,touch=false,trackingSettle=false;
     QPointer<QObject> directTouchTarget;
-    QPoint startPos,lastPos;QWidget *dragPage=nullptr;int direction=0;
+    QPoint startPos,lastPos;QWidget *dragPage=nullptr;int direction=0,dragOrigin=0;
+    bool dragReturnOpen=false;
     QElapsedTimer dragClock;quint64 galleryGeneration=0;int brightnessPercent=70;bool brightnessWriteFailed=false;QString backlightDevice;QTimer animationClock;bool initialGallery=false;QString pendingMedium;QList<QWidget*> ephemeral;std::shared_ptr<std::atomic<bool>> galleryCancel;
     QString rootPhotos()const{return qEnvironmentVariable("PHASEONE_PHOTO_DIR",QDir(QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)).filePath("PhaseOne"));}
     QJsonObject state()const{return c.state?c.state():QJsonObject{{"has_image",false},{"idle",true}};}
+    static bool hasLiveLayer(QWidget *surface){
+        for(auto *layer:surface->findChildren<QOpenGLWidget *>())
+            if(layer->isVisibleTo(surface))return true;
+        return false;
+    }
+    static QImage motionPixels(QWidget *widget){
+        const auto dpr=widget->devicePixelRatioF();
+        QImage pixels(widget->size()*dpr,QImage::Format_ARGB32_Premultiplied);
+        if(pixels.isNull())return {};
+        pixels.setDevicePixelRatio(dpr);
+        pixels.fill(Qt::transparent);
+        // The styled background and visible children paint into transparent
+        // pixels. Omitting DrawWindowBackground prevents a palette fill;
+        // keeping the mask clips the RoundedCard's actual silhouette.
+        widget->render(&pixels,QPoint(),QRegion(),QWidget::DrawChildren);
+        return pixels.convertToFormat(QImage::Format_RGBA8888);
+    }
+    void finishPageScroll(QWidget *page){
+        if(page==galleryPage){
+            gallery->finishGpuScroll();
+            galleryTimeline->finishGpuScroll();
+        }
+        for(auto *area:page->findChildren<QScrollArea *>())
+            if(auto *scroll=dynamic_cast<SettingsScroll *>(area))scroll->finishGpuScroll();
+    }
     void beginPageComposition(QWidget *page){
-        if(!composition||compositedPage==page)return;
-        composedPosition=page->pos();
-        if(composition->begin(rect(),palette().color(QPalette::Window),home->grab(),
-                              page->grab(),QRect(composedPosition,page->size())))compositedPage=page;
+        if(page!=galleryPage||!composition||compositedPage)return;
+        if(!preparedPixels.isNull()&&preparedPage==page&&composition->usable()&&
+           !TouchMotion::reduced()&&preparedPixels.size()==page->size()*page->devicePixelRatioF()&&
+           preparedPixels.devicePixelRatio()==page->devicePixelRatioF()&&!hasLiveLayer(page)){
+            composedPosition=page->pos();
+            if(!composition->presentTransparent(rect(),preparedPixels,QRect(composedPosition,page->size())))return;
+            if(preparedPixels.isNull()){
+                composition->finish();
+                return;
+            }
+            if(tracePageMotion())qInfo("page-motion initial GPU frame gallery");
+            compositedPage=page;
+            page->move(0,page==galleryPage?height():-height());
+        }
+    }
+    static bool tracePageMotion(){
+        static const bool enabled=qEnvironmentVariableIntValue("PHASEONE_TRACE_PAGE_MOTION")!=0;
+        return enabled;
+    }
+    void queuePagePixels(QWidget *page){
+        // Settings has an idle-only raster path. A miss stays native through
+        // the gesture and settle instead of queueing a full QWidget render.
+        if(page!=galleryPage||!composition||!composition->usable()||TouchMotion::reduced()||preparedPage==page)return;
+        preparedPage=page;
+        preparedPixels={};
+        if(tracePageMotion())qInfo("page-motion prepare gallery");
+        preparePage.start();
+    }
+    void capturePagePixels(){
+        auto *page=preparedPage;
+        if(page!=galleryPage||page->size()!=size()||!isVisible()||TouchMotion::reduced())return;
+        if(hasLiveLayer(page)){
+            composition->setProperty("pageFallbackReason","moving page contains a live GL surface");
+            return;
+        }
+        composition->setProperty("pageFallbackReason",QVariant());
+        {
+            const QScopedValueRollback<bool> capturing(capturingPage,true);
+            QElapsedTimer elapsed;
+            if(tracePageMotion())elapsed.start();
+            preparedPixels=motionPixels(page);
+            if(tracePageMotion())qInfo("page-motion capture gallery ms=%lld ready=%d",
+                (long long)elapsed.elapsed(),int(!preparedPixels.isNull()));
+        }
+        if(page==settlingPage||(dragging&&page==dragPage))beginPageComposition(page);
+    }
+    void showSettingsAt(const QPoint &position){
+        if(!revealActive()&&!revealState.pixels().isNull())clearSettingsReveal();
+        // Input may beat the startup idle pass. Once used, the live page can
+        // carry focus and an active module, so it is no longer a prewarm target.
+        if(settingsPrewarmPending){
+            settingsPrewarmPending=false;
+            recordSettingsMotion("prewarm.guard",settingsMotionMark(),"real-entrance-first");
+        }
+        auto mark=settingsMotionMark();
+        settingsPage->move(position);
+        recordSettingsMotion("native.move",mark,"done",position.y());
+        mark=settingsMotionMark();
+        if(quick->isVisible())settingsPage->stackUnder(quick);
+        else settingsPage->raise();
+        recordSettingsMotion("native.raise",mark,"done",position.y());
+        mark=settingsMotionMark();
+        settingsPage->show();
+        recordSettingsMotion("native.show",mark,"done",position.y());
+    }
+    void startSettingsEntrance(const QPoint &position,bool useComposition=true){
+        auto mark=settingsMotionMark();
+        finishPageScroll(settingsPage);
+        recordSettingsMotion("entrance.finish-scroll",mark,"done",position.y());
+        if(useComposition&&startSettingsReveal(position))return;
+        if(useComposition&&beginSettingsComposition(position))return;
+        // A native window change during lazy GL initialization can cancel a drag.
+        if(activePage==settingsPage||(dragging&&dragPage==settingsPage))showSettingsAt(position);
+    }
+    void restoreCompositedPage(const char *reason=nullptr,bool showSettings=true){
+        auto *page=compositedPage;
+        if(!page)return;
+        const auto mark=page==settingsPage?settingsMotionMark():-1;
+        compositedPage=nullptr;
+        if(reason)composition->setProperty("pageFallbackReason",QString::fromLatin1(reason));
+        if(page!=settingsPage)page->move(composedPosition);
+        else if(showSettings)showSettingsAt(composedPosition);
+        composition->finish();
+        if(mark>=0)recordSettingsMotion("page.handoff",mark,reason?reason:showSettings?"live":"discarded",
+                                        composedPosition.y());
+    }
+    void invalidatePagePixels(QWidget *page,const char *reason=nullptr){
+        if(page==compositedPage)restoreCompositedPage(reason);
+        if(page!=preparedPage)return;
+        preparedPixels={};
+        // Keep the attempted page until this gesture ends. If its content is
+        // changing, finish on live widgets instead of repeatedly capturing.
+    }
+    void settingsForegroundChanged(QWidget *widget){
+        if(widget&&settingsPage->isAncestorOf(widget)&&widget->isVisibleTo(settingsPage)){
+            finishSettingsReveal(true);
+            clearSettingsReveal();
+            const bool hadImage=!settingsSnapshot.pixels().isNull();
+            settingsSnapshot.clear();
+            if(preparedPage==settingsPage)invalidatePagePixels(settingsPage,"settings content changed");
+            else if(hadImage)queueSettingsPixels();
+        }
+    }
+    void validateCompositedSettings(){
+        if(compositedPage!=settingsPage)return;
+        const auto mark=settingsMotionMark();
+        const char *rejection=settingsSnapshotRejection();
+        if(!rejection)return;
+        recordSettingsMotion("handoff.image",mark,rejection,composedPosition.y());
+        settingsSnapshot.clear();
+        invalidatePagePixels(settingsPage,"settings changed during page motion");
+    }
+    void clearPagePixels(){
+        checkSettings.stop();
+        preparePage.stop();
+        preparedPage=nullptr;
+        preparedPixels={};
+    }
+    void watchPagePixels(QObject *object,QEvent *event){
+        const auto type=event->type();
+        const bool screenChanged=type==QEvent::ScreenChangeInternal
+#if QT_VERSION >= QT_VERSION_CHECK(6,6,0)
+                              ||type==QEvent::DevicePixelRatioChange
+#endif
+                              ;
+        if(screenChanged&&(object==this||object==window()->windowHandle())){
+            if(nativeSettingsReveal.ready())cancelSettingsReveal();
+            settingsLayoutDirty=true;
+            settingsSnapshot.clear();
+            queueSettingsPixels();
+        }
+        if(!preparedPage||preparedPixels.isNull()||capturingPage)return;
+        if(preparedPage==settingsPage){
+            // Layout requests are delivered normally. Validate after layout
+            // has run, before a pending top-level backing-store flush.
+            switch(type){
+            case QEvent::UpdateRequest:
+                if(object==window()&&checkSettings.isActive()){
+                    checkSettings.stop();
+                    validateCompositedSettings();
+                }
+                break;
+            case QEvent::ScreenChangeInternal:
+                if(object==this||object==windowHandle())invalidatePagePixels(settingsPage,"screen changed during page motion");
+                break;
+            case QEvent::LayoutRequest:
+            case QEvent::Move:
+            case QEvent::Resize:
+            case QEvent::Show:
+            case QEvent::Hide:
+            case QEvent::StyleChange:
+            case QEvent::PaletteChange:
+            case QEvent::FontChange:
+            case QEvent::EnabledChange:
+            case QEvent::FocusIn:
+            case QEvent::FocusOut:
+            case QEvent::Enter:
+            case QEvent::Leave:
+            case QEvent::ZOrderChange:
+            case QEvent::ChildAdded:
+            case QEvent::ChildRemoved:
+            case QEvent::DynamicPropertyChange:
+                if(auto *widget=qobject_cast<QWidget *>(object)){
+                    if(widget==settingsPage&&(type==QEvent::Move||type==QEvent::ZOrderChange))break;
+                    if(widget!=settingsPage&&(!settingsPage->isAncestorOf(widget)||
+                       (!widget->isVisibleTo(settingsPage)&&type!=QEvent::Hide)))break;
+                    if(!checkSettings.isActive())checkSettings.start();
+                }
+                break;
+            default:break;
+            }
+            return;
+        }
+        switch(type){
+        case QEvent::Paint:
+            if(compositedPage)return;
+            break;
+        case QEvent::LayoutRequest:
+        case QEvent::Resize:
+        case QEvent::Show:
+        case QEvent::Hide:
+        case QEvent::StyleChange:
+        case QEvent::PaletteChange:
+        case QEvent::EnabledChange:
+        case QEvent::FocusIn:
+        case QEvent::FocusOut:
+        case QEvent::ZOrderChange:
+        case QEvent::Timer:
+            break;
+        case QEvent::DynamicPropertyChange:
+            if(static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName()!="settingsLivePaint")return;
+            break;
+        case QEvent::ScreenChangeInternal:
+            if(object==this||object==windowHandle())
+                invalidatePagePixels(preparedPage,"screen changed during page motion");
+            return;
+        default:return;
+        }
+        auto *widget=qobject_cast<QWidget *>(object);
+        if(!widget&&type==QEvent::Timer)widget=qobject_cast<QWidget *>(object->parent());
+        if(!widget||(widget!=preparedPage&&!preparedPage->isAncestorOf(widget)))return;
+        // Ignore the shell's own page restacking and timers in hidden panes.
+        if(type==QEvent::ZOrderChange&&widget==preparedPage)return;
+        if((type==QEvent::Timer||type==QEvent::LayoutRequest||type==QEvent::DynamicPropertyChange)&&
+           !widget->isVisibleTo(preparedPage))return;
+        // A generic timer callback is not a paint. Explicit foreground/model
+        // changes invalidate snapshots; live-painted widgets invalidate here.
+        if(type==QEvent::Timer&&!widget->property("settingsLivePaint").toBool())return;
+        if(tracePageMotion())qInfo("page-motion invalidate event=%d class=%s name=%s",
+            int(type),widget->metaObject()->className(),qPrintable(widget->objectName()));
+        invalidatePagePixels(preparedPage,"moving page content changed");
     }
     void movePage(QWidget *page,const QPoint &position){
+        if(revealActive()&&page==settingsPage){
+            if(position==revealDestination)return;
+            revealDestination=position;
+            const int visible=height()+position.y();
+            if(nativeSettingsReveal.ready()){
+                if(visible<=0||!nativeRevealTarget()||!nativeSettingsReveal.move(visible-revealRegion.height())){
+                    finishSettingsReveal(true);
+                }else if(visible>revealRegion.height()&&revealPhase==RevealPhase::NativeStrip){
+                    // The strip cannot represent the newly exposed rows.
+                    // Keep its bottom rows aligned while the live page paints.
+                    QCoreApplication::removePostedEvents(this,SettingsRevealEvent);
+                    beginNativeRevealHandoff();
+                }else if(revealPhase!=RevealPhase::NativeStrip){
+                    if(revealPhase==RevealPhase::NativeRetire){
+                        QCoreApplication::removePostedEvents(this,SettingsRevealEvent);
+                        revealPhase=RevealPhase::NativePainting;
+                    }
+                    page->move(position);
+                    // QWidget can optimize a move to a backing-store scroll.
+                    // Require a fresh paint at the new alignment before retirement.
+                    page->update(QRect(QPoint(0,page->height()-revealRegion.height()),revealRegion));
+                }
+            }else if(visible>0&&visible<=revealRegion.height()){
+                settingsReveal->resize(width(),visible);
+                settingsReveal->update();
+            }else finishSettingsReveal(true);
+            return;
+        }
         if(compositedPage==page){
             composedPosition=position;
             composition->drawAt(QRect(position,page->size()));
         }else page->move(position);
     }
     void finishPage(QWidget *page,bool open){
-        if(compositedPage==page){
-            page->move(composedPosition);
-            composition->finish();
-            compositedPage=nullptr;
+        const auto mark=page==settingsPage?settingsMotionMark():-1;
+        if(compositedPage==page)restoreCompositedPage(nullptr,open);
+        clearPagePixels();
+        const auto name=page==galleryPage?"gallery":"settings";
+        const bool wasOpen=property("currentPage").toString()==name;
+        if(!open){
+            if(page==settingsPage)clearSettingsReveal();
+            page->hide();if(activePage==page)activePage=nullptr;
         }
-        if(!open){page->hide();if(activePage==page)activePage=nullptr;}
-        else activePage=page;
-        setProperty("currentPage",open?(page==galleryPage?"gallery":"settings"):"home");
+        else{
+            if(page==settingsPage&&page->isHidden())showSettingsAt(QPoint());
+            activePage=page;
+        }
+        setProperty("currentPage",open?name:"home");
         if(page==galleryPage){
-            if(open){clearGallerySelection();loadGallery();}
-            else stopAlbumWork();
+            if(open&&!wasOpen){clearGallerySelection();loadGallery();gallery->setFocus();}
+            else if(!open&&wasOpen)stopAlbumWork();
         }
+        if(!open)queueSettingsPixels();
+        if(mark>=0)recordSettingsMotion("page.finish",mark,open?"open":"closed",page->y());
     }
-    void stopAnimation(){
-        if(animation){animation->stop();animation->deleteLater();animation=nullptr;}
+    void stopAnimation(bool showSettings=true){
+        finishSettingsReveal(false);
         pageComposition.stop();
-        if(compositedPage){
-            compositedPage->move(composedPosition);
-            composition->finish();
-            compositedPage=nullptr;
-        }
+        settlingPage=nullptr;
+        restoreCompositedPage(nullptr,showSettings);
+        clearPagePixels();
     }
     void settle(QWidget *page,bool open,bool useComposition=true){
-        stopAnimation();page->raise();page->show();
+        if(!open||page!=settingsPage)releaseRotatedHomeMask();
+        pageComposition.stop();
+        settlingPage=nullptr;
+        if(page==settingsPage&&!open)advanced->discardWifiSelection();
+        if(!useComposition||TouchMotion::reduced())stopAnimation();
         const int sign=page==galleryPage?1:-1;
         const QPoint end=open?QPoint(0,0):QPoint(0,sign*height());
-        if(TouchMotion::reduced()){
+        const bool nativeHandoff=page==settingsPage&&revealActive()&&nativeSettingsReveal.ready();
+        if(!nativeHandoff&&(compositedPage!=page||page!=settingsPage)){
+            if(page==settingsPage&&page->isHidden())
+                startSettingsEntrance(page->pos(),useComposition&&open&&page->pos()!=end&&!TouchMotion::reduced());
+            else{page->raise();page->show();}
+        }
+        const QPoint start=nativeHandoff?revealDestination:compositedPage==page?composedPosition:page->pos();
+        if(TouchMotion::reduced()||start==end){
             page->move(end);finishPage(page,open);return;
         }
-        if(useComposition)beginPageComposition(page);
-        if(compositedPage==page){
-            composition->raise();
-            pageComposition.disconnect(this);
-            connect(&pageComposition,&QVariantAnimation::valueChanged,this,[this,page](const QVariant &position){
-                movePage(page,position.toPoint());
-            });
-            connect(&pageComposition,&QVariantAnimation::finished,this,[this,page,open]{
-                finishPage(page,open);
-            });
-            pageComposition.setStartValue(composedPosition);pageComposition.setEndValue(end);
-            pageComposition.start();
+        if(useComposition&&compositedPage!=page){
+            beginPageComposition(page);
+            queuePagePixels(page);
+        }
+        pageComposition.setStartValue(start);
+        pageComposition.setEndValue(end);
+        settlingPage=page;
+        settleOpen=open;
+        pageComposition.start();
+    }
+    void openPage(QWidget *page){
+        releaseRotatedHomeMask();
+        auto *previous=settlingPage?settlingPage:dragging?dragPage:activePage;
+        stopAnimation(false);
+        closeQuick();
+        if(previous&&previous!=page){
+            if(previous==galleryPage)stopAlbumWork();
+            previous->hide();
+        }
+        tracking=dragging=trackingSettle=false;
+        directTouchTarget.clear();
+        activePage=page;
+        page->setGeometry(0,page==galleryPage?height():-height(),width(),height());
+        settle(page,true);
+    }
+    void closePage(){
+        if(revealActive()){
+            if(dragging){dragEnd(true);return;}
+            finishSettingsReveal(true);
+        }
+        if(auto *page=settlingPage?settlingPage:activePage)settle(page,false);
+    }
+    void completeQuickEntrance(){
+        if(prepareQuick.isActive()){
+            prepareQuick.stop();
+            quick->move(quickSlide.endValue().toPoint());
+        }
+        if(quickLayer&&(quickComposition.state()!=QAbstractAnimation::Stopped||!quickLayer->isHidden())){
+            quickComposition.stop();
+            quick->move(quickComposition.endValue().toPoint());
+            quickLayer->finish();
+        }
+    }
+    void startQuickEntrance(){
+        if(!quick->isVisible())return;
+        const auto start=quick->pos();
+        const auto destination=quickSlide.endValue().toPoint();
+        if(TouchMotion::reduced()||start==destination){
+            quick->move(destination);
             return;
         }
-        animation=new QPropertyAnimation(page,"pos",this);animation->setDuration(190);
-        animation->setEasingCurve(QEasingCurve::OutCubic);
-        animation->setStartValue(page->pos());animation->setEndValue(end);auto *a=animation;
-        connect(a,&QPropertyAnimation::finished,this,[this,page,open,a]{
-            finishPage(page,open);if(animation==a)animation=nullptr;a->deleteLater();
-        });a->start();
+        const QRect from(start,quick->size()),to(destination,quick->size());
+        const auto bounds=from.united(to).intersected(rect());
+        if(quickLayer&&quickLayer->usable()&&!hasLiveLayer(quick)&&
+           quickLayer->presentTransparent(bounds,motionPixels(quick),from.translated(-bounds.topLeft()))){
+            quickPosition=start;
+            quickComposition.setStartValue(start);
+            quickComposition.setEndValue(destination);
+            // The real card stays laid out and receives model changes, but
+            // doesn't cover any part of the live underlay during the blit.
+            quick->move(-quick->width(),quick->y());
+            quickComposition.start();
+            return;
+        }
+        quickSlide.setStartValue(start);
+        quickSlide.start();
     }
-    void openPage(QWidget *page){stopAnimation();closeQuick();if(activePage&&activePage!=page){if(activePage==galleryPage)stopAlbumWork();activePage->hide();}activePage=page;page->setGeometry(0,page==galleryPage?height():-height(),width(),height());settle(page,true);}
-    void closePage(){if(activePage)settle(activePage,false);}
     void closeQuick(){
         if(quick->isHidden())return;
-        if(quickComposition.state()==QAbstractAnimation::Running){
-            quickComposition.stop();
-            composition->finish();
-        }
+        prepareQuick.stop();
+        quickComposition.stop();
+        if(quickLayer)quickLayer->finish();
         quickSlide.stop();
         quick->hide();
         quickAnchor=nullptr;
@@ -1015,13 +1838,14 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         for(auto *w:ephemeral)w->deleteLater();
         ephemeral.clear();
         for(auto *cap:capsules)cap->setChecked(false);
+        queueSettingsPixels();
     }
     bool dismissQuickOnOutsidePress(QObject *obj,QEvent *event){
         if(!quick->isVisible())return false;
         const auto *widget=qobject_cast<QWidget*>(obj);
         if(!widget||(widget!=this&&!isAncestorOf(widget)))return false;
         QPoint global;
-        if(event->type()==QEvent::MouseButtonPress){
+        if(event->type()==QEvent::MouseButtonPress||event->type()==QEvent::MouseButtonDblClick){
             global=static_cast<QMouseEvent*>(event)->globalPos();
         }else if(event->type()==QEvent::TouchBegin){
             const auto points=static_cast<QTouchEvent*>(event)->touchPoints();
@@ -1029,8 +1853,16 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             global=points.first().screenPos().toPoint();
         }else return false;
 
-        const auto local=quick->mapFromGlobal(global);
-        if(quick->mask().contains(local))return false;
+        const bool inGpuEntrance=quickComposition.state()==QAbstractAnimation::Running;
+        const auto local=inGpuEntrance?mapFromGlobal(global)-quickPosition:quick->mapFromGlobal(global);
+        if(quick->mask().contains(local)){
+            if(!inGpuEntrance)return false;
+            // This press was delivered to the underlay, not to a card
+            // control. End the entrance and don't activate that underlay.
+            completeQuickEntrance();
+            event->accept();
+            return true;
+        }
         if(quickAnchor){
             const QPoint at=home->mapFromGlobal(global);
             for(auto *capsule:capsules)
@@ -1046,6 +1878,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         return TouchSettings::pickerStack(label,wheel);
     }
     void showQuick(QString title,QList<QWidget*> widgets,Capsule *anchor=nullptr){
+        if(nativeSettingsReveal.ready())cancelSettingsReveal();
         closeQuick();
         quickAnchor=activePage?nullptr:anchor;
         quickTitle->setText(title);
@@ -1139,17 +1972,11 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         quick->raise();
         quick->show();
         if(start!=destination){
-            if(anchor!=storage&&composition&&composition->begin(rect(),palette().color(QPalette::Window),home->grab(),
-                                               quick->grab(),QRect(start,quick->size()))){
-                quick->move(destination);
-                quickComposition.setStartValue(start);
-                quickComposition.setEndValue(destination);
-                quickComposition.start();
-                return;
-            }
-            quickSlide.setStartValue(start);
             quickSlide.setEndValue(destination);
-            quickSlide.start();
+            // Work and storage update their card contents immediately after
+            // showQuick(). Let those changes land before taking its pixels.
+            if(quickLayer&&quickLayer->usable())prepareQuick.start();
+            else startQuickEntrance();
         }
     }
     QWidget *text(QString s){auto *l=new QLabel(s);l->setWordWrap(true);l->setProperty("ephemeral",true);return l;}
@@ -1171,6 +1998,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
     void screenQuick(){showQuick("屏幕",{screenControls,flipButton,sleepWheel},screen);}
     bool savingPower()const{return prefs.value("powerSaver",false).toBool();}
     bool sleepCutsPower()const{return prefs.value("sleepCutsFirewire",false).toBool();}
+    bool touchWakesScreen()const{return prefs.value("screenTouchWake",true).toBool();}
     int screenOffSeconds()const{
         const int seconds=prefs.value("sleep",0).toInt();
         return savingPower()?qMin(seconds,60):seconds;
@@ -1178,6 +2006,15 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
     void applyPowerProfile(){
         const bool saving=savingPower();
         TouchMotion::setReduced(saving);
+        if(saving){
+            if(settlingPage)settle(settlingPage,settleOpen);
+            else if(preparedPage)invalidatePagePixels(preparedPage);
+            if(prepareQuick.isActive()||quickSlide.state()==QAbstractAnimation::Running){
+                quickSlide.stop();
+                quick->move(quickSlide.endValue().toPoint());
+            }
+            completeQuickEntrance();
+        }
         animationClock.setInterval(saving?66:33);
         if(!qEnvironmentVariableIntValue("PHASEONE_APPLIANCE_MANAGED")||
            frequencyPolicy.state()!=QProcess::NotRunning)return;
@@ -1188,8 +2025,27 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
     void applySleep(){
         if(diagnostic)return;
         const int seconds=screenOffSeconds();
-        QProcess::startDetached("xset",seconds?QStringList{"+dpms","dpms","0","0",QString::number(seconds)}:QStringList{"-dpms"});
-        if(!sleepCutsPower()&&!savingPower())displayAwake=true;
+        const auto timeout=QByteArray::number(seconds);
+        if(!touchWakesScreen()){
+            if(powerKeyReady){
+                keyWatcher.write("screen-guard "+timeout+'\n');
+                screenGuardRequested=true;
+            }else{
+                // Until the independent wake key is ready, leave the screen
+                // on instead of letting X11 blank it without the touch guard.
+                QProcess::startDetached("xset",{"+dpms","dpms","0","0","0"});
+                watchPowerKey();
+            }
+        }else if(screenGuardRequested&&powerKeyReady){
+            keyWatcher.write("screen-normal "+timeout+'\n');
+            screenGuardRequested=false;
+        }else{
+            QProcess::startDetached("xset",seconds?QStringList{"+dpms","dpms","0","0",QString::number(seconds)}:QStringList{"-dpms"});
+        }
+        if(touchWakeNote){
+            touchWakeNote->setText(powerKeyReady?"关闭后，按电源键点亮屏幕。":"等待电源键就绪，暂不熄屏。");
+            touchWakeNote->setVisible(!touchWakesScreen());
+        }
         if(batteryTimer)batteryTimer->setInterval(savingPower()?5000:2000);
         if(hardwareTimer)hardwareTimer->setInterval(savingPower()?6500:3000);
     }
@@ -1197,11 +2053,14 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         const bool waking=awake&&displayWasOff;
         displayAwake=awake;
         displayWasOff=!awake;
+        if(!awake)cancelSettingsReveal();
+        if(waking)queueSettingsPixels();
         if(waking&&!shutdownPending&&!diagnostic&&c.sound&&SoundFeedback::enabled(prefs,SoundFeedback::Wake))
             c.sound(SoundFeedback::Wake);
     }
     void setDisplayPower(bool awake,const QStringList &arguments){
         if(displayCommand.state()!=QProcess::NotRunning)return;
+        if(!awake&&nativeSettingsReveal.ready())cancelSettingsReveal();
         if(displayPoll.state()!=QProcess::NotRunning)ignoreDisplayPoll=true;
         displayCommandOn=awake;
         displayCommand.start("xset",arguments);
@@ -1210,15 +2069,22 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
     bool softwareUpdating()const{return updateRequested||QFileInfo::exists("/run/phaseone-software-update");}
     void onPowerKey(bool screenOn){
         if(softwareUpdating())return;
+        const bool willPlayWakeSound=!screenOn&&!shutdownPending&&!diagnostic&&SoundFeedback::enabled(prefs,SoundFeedback::Wake);
+        if(!willPlayWakeSound&&!shutdownPending&&c.sound&&SoundFeedback::enabled(prefs,SoundFeedback::Tap))
+            c.sound(SoundFeedback::Tap);
         if(!screenOn){
             displayWasOff=true;
             setDisplayPower(true,{"dpms","force","on"});
             return;
         }
         if(diagnostic){diagnostic->powerKey();return;}
-        if(shutdownPending||QApplication::activeModalWidget())return;
+        if(shutdownPending||!isVisible()||QApplication::activeModalWidget())return;
         if(powerMenu->isVisible())powerMenu->dismiss();
-        else{closeQuick();powerMenu->present();}
+        else{
+            if(nativeSettingsReveal.ready())cancelSettingsReveal();
+            closeQuick();
+            powerMenu->present();
+        }
     }
     void readPowerKeys(){
         keyEvents+=keyWatcher.readAllStandardOutput();
@@ -1226,12 +2092,22 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         while((end=keyEvents.indexOf('\n'))>=0){
             const auto row=QJsonDocument::fromJson(keyEvents.left(end)).object();
             keyEvents.remove(0,end+1);
-            if(row["event"]=="power-key"&&row["screen_on"].isBool())onPowerKey(row["screen_on"].toBool());
+            if(row["event"]=="power-ready"){
+                powerKeyReady=true;
+                if(!touchWakesScreen())applySleep();
+            }else if(row["event"]=="power-key"&&row["screen_on"].isBool())onPowerKey(row["screen_on"].toBool());
+            else if(row["event"]=="display-state"&&row["screen_on"].isBool())observeDisplayPower(row["screen_on"].toBool());
+            else if(row["event"]=="screen-guard-error"){
+                if(!touchWakesScreen()&&touchWakeNote)
+                    touchWakeNote->setText("触摸唤醒设置暂不可用，已暂停熄屏。\n"+row["detail"].toString());
+                qWarning().noquote()<<row["detail"].toString();
+            }
             else if(row["event"]=="error")qWarning().noquote()<<row["detail"].toString();
         }
     }
     void watchPowerKey(){
         if(keyWatcher.state()!=QProcess::NotRunning)return;
+        powerKeyReady=false;
         keyEvents.clear();
         const auto helper=qEnvironmentVariable("PHASEONE_DIAGNOSTICS_HELPER",
             QCoreApplication::applicationDirPath()+"/../share/tools/board-diagnostics.py");
@@ -1309,13 +2185,17 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         updateCaptureBlock();
         QProcess::startDetached("xset",{"dpms","force","on"});
         criticalBatteryScreen=new CriticalBatteryScreen(this,voltage);
+        if(auto *display=window()->screen())criticalBatteryScreen->setGeometry(display->geometry());
+        if(startup)finishBatteryStartup();
         criticalBatteryScreen->showFullScreen();
         criticalBatteryScreen->raise();
     }
     void finishBatteryStartup(){
         if(!startupBatteryPending)return;
         startupBatteryPending=false;
+        startupBatteryDeadline.stop();
         if(!shutdownPending){readPower("initialize");updateCaptureBlock();}
+        if(c.startupBatteryReady)c.startupBatteryReady(criticalBatteryScreen);
     }
     void checkCpuTemperature(){
         cpuTemperature=cpuTemperatureMilliC();
@@ -1397,7 +2277,27 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         });
         return new TouchSettings::Switch(source);
     }
+    void releaseRotatedHomeMask(){
+        if(!homeMaskedForRotation)return;
+        homeMaskedForRotation=false;
+        home->show();
+        home->lower();
+    }
+    bool homeMaskedForRotation=false;
     void repaintAfterRotation(){
+        // RandR can change scanout without resizing the Qt shell. Reassert the
+        // *current* settled page; delayed repair must never reopen old settings.
+        if(activePage==settingsPage&&!settlingPage&&!dragging&&
+           property("currentPage").toString()=="settings"&&settingsPage->isVisible()){
+            clearSettingsReveal();
+            settingsSnapshot.clear();
+            settingsLayoutDirty=true;
+            homeMaskedForRotation=true;
+            home->hide();
+            settingsPage->setGeometry(rect());
+            // Never raise the page above an open quick panel or critical overlay.
+            settingsPage->update();
+        }
         // A 180-degree RandR change preserves the dimensions, so Qt may
         // receive no resize and leave the previous backing store on scanout.
         auto *host=window();
@@ -1517,7 +2417,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         if(usbAccessDialog)usbAccessDialog->loading("正在断开电脑并重新挂载机内照片…");
     }
     void showUsbAccess(){
-        if(usbAccessDialog||usbDialog)return;
+        if(!isVisible()||shutdownPending||usbAccessDialog||usbDialog)return;
         closeQuick();
         usbAccessDialog=new TouchSettings::OperationDialog(this,"电脑可以读取照片",
             "机内照片正在以只读方式共享。断开电脑后可继续操作相机。",
@@ -1593,7 +2493,9 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         if(storageCommand=="format-medium"){
             if(!parsed.contains("error")){
                 if(c.clearAfterFormat)c.clearAfterFormat(parsed["formatted_medium"].toString());
-                if(activePage==galleryPage)loadGallery();
+                 const auto formatted=parsed["formatted_medium"].toString();
+                 invalidateAlbumVolume(formatted);
+                 if(activePage==galleryPage)loadGallery(false);
             }
             if(parsed.contains("error")){
                 QTimer::singleShot(0,this,[this]{storageRun("status");});
@@ -1614,13 +2516,20 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             return;
         }
         if(storageCommand==lastFailedStorageCommand){lastStorageError.clear();lastFailedStorageCommand.clear();}
-        const auto previous=store[galleryMedium].toObject();
+        const auto previousStore=store;
         store=parsed;exporting=store["exported"].toBool();const auto in=store["internal"].toObject(),sd=store["sd"].toObject();
-        const auto current=store[galleryMedium].toObject();
-        if(activePage==galleryPage&&(current["ready"]!=previous["ready"]||current["device_id"]!=previous["device_id"])){
+        bool albumVolumeChanged=false;
+        for(const auto &medium:{QString("internal"),QString("sd")}){
+            const auto previous=previousStore[medium].toObject(),current=store[medium].toObject();
+            if(current["ready"]==previous["ready"]&&current["device_id"]==previous["device_id"]&&
+               current["photo_path"]==previous["photo_path"])continue;
+            invalidateAlbumVolume(medium);
+            albumVolumeChanged|=galleryMedium==medium;
+        }
+        if(activePage==galleryPage&&albumVolumeChanged){
             returnToGrid();
             clearGallerySelection();
-            loadGallery();
+            loadGallery(false);
         }
         if(in["ready"].toBool()&&lastFailedStorageCommand=="mount"){
             lastFailedStorageCommand.clear();lastStorageError.clear();
@@ -1673,7 +2582,8 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         updateStorageControls();
         if(storageCommand=="end-export"){exportPending=false;}
         const bool connected=store["host_connected"].toBool();
-        if(connected&&!usbSeen&&!softwareUpdating()&&!exporting&&!usbDialog&&!albumSharing->busy()&&!QApplication::activeModalWidget()){
+        if(connected&&isVisible()&&!shutdownPending&&!usbSeen&&!softwareUpdating()&&!exporting&&!usbDialog&&
+           !albumSharing->busy()&&!QApplication::activeModalWidget()){
             promptUsb();
             usbSeen=true;
         }
@@ -1723,7 +2633,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         initialGallery=true;
         prefs.setValue("medium",key);
         storageText->setText(mediumLabel(key)+" · 点仪表盘切换");
-        if(c.blockCapture)c.blockCapture(false);
+        updateCaptureBlock();
     }
     void selectMedium(const QString &key){
         if(!storageSelectionAllowed())return;
@@ -1747,15 +2657,22 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         updateStorageControls();
     }
     void poll(){
+        const bool retrySettingsOnIdle=settingsPrewarmPending&&work->working;
         advanceShutdown();
         auto s=state();const auto d=c.devices->currentData().toJsonObject();
         updateSleepPower(s);
         const bool boardPowerOff=powerAvailable&&!powerOn;
-        const bool known=!boardPowerOff&&(d["recognized"].toBool()||d["supported"].toBool());
-        back->title=boardPowerOff?"供电已关":known?d["model"].toString():"未连接";
-        back->dot=known?QColor("#22ea38"):QColor("#777b80");
+        const bool appliance=qEnvironmentVariableIntValue("PHASEONE_APPLIANCE_MANAGED")==1;
+        if(appliance&&displayAwake&&(!bridgeAge.isValid()||bridgeAge.hasExpired(6500))){
+            bridgeState=FirewireBridge::inspect();bridgeAge.start();
+        }
+        const bool bridgeFault=appliance&&FirewireBridge::definitelyUnavailable(bridgeState);
+        const bool unsupported=!d.isEmpty()&&!d["supported"].toBool()&&d["capability_error"].toString().isEmpty();
+        const bool known=!bridgeFault&&!boardPowerOff&&(d["recognized"].toBool()||d["supported"].toBool());
+        back->title=boardPowerOff?"供电已关":bridgeFault?"火线桥异常":unsupported?"后背未适配":known?d["model"].toString():"未连接";
+        back->dot=(bridgeFault||unsupported)&&!boardPowerOff?QColor("#e99a46"):known?QColor("#22ea38"):QColor("#777b80");
         const QString wb=s["wb"].toString("自动白平衡");
-        back->detail=boardPowerOff?"板载 12 V":wb+"\nISO "+(known&&c.iso->currentData().toInt()>0?c.iso->currentText():"—");
+        back->detail=boardPowerOff?"板载 12 V":bridgeFault?"见设置 · 关于本机":unsupported?"不支持 RAW 接收":wb+"\nISO "+(known&&c.iso->currentData().toInt()>0?c.iso->currentText():"—");
         back->setAccessibleDescription(back->title+"\n"+back->detail);
         const QString status=c.status->text();work->working=s["busy"].toBool();work->title=s["work"].toString("待拍摄");work->detail=s["detail"].toString(status.left(24));
         if(exportPending||exporting){work->title=exportPending?"准备导出":"USB读取";work->detail="拍摄已暂停";}
@@ -1765,21 +2682,6 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
                 awaitingOff=false;mode=Single;
                 if(c.blockCameraPower)c.blockCameraPower(false);
                 powerError="任务尚未结束，本次关电已取消";
-            }
-        }
-        if(webSinglePending){
-            if(shutdownPending||exporting||exportPending||diagnostic){
-                webSinglePending=false;
-            }else if(webSingleTimeout.hasExpired()){
-                webSinglePending=false;
-                armRejection=powerError.isEmpty()?QString("等待后背单张预位超时"):powerError;
-            }else if(known&&canArmSingle()&&!s["frame_receiving"].toBool()){
-                webSinglePending=false;
-                requestArm(true);
-                s=state();
-                work->working=s["busy"].toBool();
-                work->title=s["work"].toString("待拍摄");
-                work->detail=s["detail"].toString(status.left(24));
             }
         }
         if(startContinuous&&!turning&&!awaitingOff&&!exporting&&!exportPending&&startAfter.hasExpired()){
@@ -1811,15 +2713,22 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         if(failed){work->working=false;work->detail="点按查看详情";}
         if(exporting)work->working=false;
         if(exportPending||awaitingOff||turning)work->working=true;
+        if(nativeSettingsReveal.ready()&&(s["busy"].toBool()||work->working)){
+            finishSettingsReveal(true);
+            clearSettingsReveal();
+        }
+        if(retrySettingsOnIdle&&!work->working)queueSettingsPixels();
         work->setWorkRingColor(failed?QColor("#ff5c58"):ready&&!showingArmAttempt?QColor("#43df8d"):QColor("#d9dde0"));
         work->thermalAlert=thermalShutdown?CapsuleAlert::Critical:cpuAlert;
         const bool warm=work->thermalAlert!=CapsuleAlert::None;
         const bool hot=work->thermalAlert==CapsuleAlert::Critical;
-        work->thermalFooter=thermalShutdown?"CPU 温度过高\n正在关机":hot?"CPU 温度过高\n即将自动关机":warm?"CPU 温度过高":"";
+        const bool noThermal=cpuTemperature<0&&qEnvironmentVariableIntValue("PHASEONE_APPLIANCE_MANAGED")==1;
+        work->thermalFooter=thermalShutdown?"CPU 温度过高\n正在关机":noThermal&&warm?"温度读数中断\n上次温度过高":hot?"CPU 温度过高\n即将自动关机":warm?"CPU 温度过高":"";
         work->setAccessibleDescription(work->title+" "+work->detail+
                                        (warm?"\n"+work->thermalFooter:QString()));
         const bool workMenuOpen=workError->parentWidget()==quickBody;
-        workCpuTemperature->setVisible(workMenuOpen&&cpuTemperature>=0);
+        workCpuTemperature->setVisible(workMenuOpen&&(cpuTemperature>=0||noThermal));
+        if(workMenuOpen&&noThermal)workCpuTemperature->setText("CPU 温度不可读取 · 请检查散热");
         if(workMenuOpen&&cpuTemperature>=0){
             QString temperature=QString("CPU 温度 %1 °C").arg(cpuTemperature/1000.,0,'f',1);
             if(warm)temperature+=QString("\n性能受限%1").arg(hot?" · 达到 95 °C 自动关机":"");
@@ -1829,10 +2738,12 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         if(workMenuOpen&&quick->height()!=workQuickHeight(showError)){
             const int h=workQuickHeight(showError);
             const int y=qBound(20,work->geometry().center().y()-h/2,height()-h-20);
-            const int x=quickSlide.state()==QAbstractAnimation::Running?
+            const int x=prepareQuick.isActive()||quickSlide.state()==QAbstractAnimation::Running?
                 quickSlide.endValue().toPoint().x():quick->x();
+            const bool inGpuEntrance=quickComposition.state()==QAbstractAnimation::Running;
+            completeQuickEntrance();
             quickSlide.stop();
-            quick->setGeometry(x,y,quick->width(),h);
+            quick->setGeometry(inGpuEntrance?quick->x():x,y,quick->width(),h);
         }
         if(showError){
             const auto error=armRejection.isEmpty()?s["failure_detail"].toString(status):armRejection;
@@ -1881,7 +2792,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             advanced->backStatus(d,known);
             advanced->observe(batteryState,powerAvailable?(powerOn?"12 V ON":"12 V OFF"):"—",displayAwake);
         }
-        empty->setVisible(!s["has_image"].toBool());const QString message=boardPowerOff?"板载 12 V 已关闭，开启后会重新识别后背":!known?"请连接后背，准备好后开始接收":s["ready"].toBool()?back->title+" 已连接，拍摄后自动显示":back->title+" 已连接 · "+work->title;if(message!=empty->message){empty->message=message;empty->update();}for(auto *cap:capsules){QString value=cap->title+"|"+cap->detail+"|"+cap->dot.name()+QString::number(cap->working)+cap->workRingColor.name()+cap->thermalFooter;if(cap->property("lastPaintState").toString()!=value){cap->setProperty("lastPaintState",value);cap->update();}}
+        empty->setVisible(!s["has_image"].toBool());const QString message=boardPowerOff?"板载 12 V 已关闭，开启后会重新识别后背":bridgeFault?FirewireBridge::text(bridgeState):unsupported?QString("已检测到后背，当前版本不支持该型号的 RAW 接收"):!known?"请连接后背，准备好后开始接收":s["ready"].toBool()?back->title+" 已连接，拍摄后自动显示":back->title+" 已连接 · "+work->title;if(message!=empty->message){empty->message=message;empty->update();}for(auto *cap:capsules){QString value=cap->title+"|"+cap->detail+"|"+cap->dot.name()+QString::number(cap->working)+cap->workRingColor.name()+cap->thermalFooter;if(cap->property("lastPaintState").toString()!=value){cap->setProperty("lastPaintState",value);cap->update();}}
         const bool animateWork=displayAwake&&activePage==nullptr&&work->working;
         if(animateWork&&!animationClock.isActive())animationClock.start();
         if(!animateWork&&animationClock.isActive())animationClock.stop();
@@ -1889,7 +2800,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             if(storageRun("end-export"))endExportPending=false;
         }else if(exportPending&&(!c.workersIdle||c.workersIdle())&&!storageBusy)storageRun("export");
     }
-    QWidget *page(QString title,QWidget **body){auto *w=new QWidget(this);w->setObjectName("fullPage");w->setAttribute(Qt::WA_AcceptTouchEvents);auto *v=new QVBoxLayout(w);v->setContentsMargins(40,26,40,30);v->setSpacing(24);auto *head=new QHBoxLayout;auto *h=new QLabel(title);h->setObjectName("pageHeading");head->addWidget(h);head->addStretch();v->addLayout(head);*body=new QWidget(w);v->addWidget(*body,1);w->hide();return w;}
+    QWidget *page(QString title,QWidget **body,QWidget *surface=nullptr){auto *w=surface?surface:new QWidget(this);w->setObjectName("fullPage");w->setAttribute(Qt::WA_AcceptTouchEvents);auto *v=new QVBoxLayout(w);v->setContentsMargins(40,26,40,30);v->setSpacing(24);auto *head=new QHBoxLayout;auto *h=new QLabel(title);h->setObjectName("pageHeading");head->addWidget(h);head->addStretch();v->addLayout(head);*body=new QWidget(w);v->addWidget(*body,1);w->hide();return w;}
     void buildSettings(QWidget *body){
         using namespace TouchSettings;
         auto *layout=new QHBoxLayout(body);layout->setSpacing(42);layout->setContentsMargins(12,10,12,15);
@@ -1899,20 +2810,42 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         sideScroll->enableScrollPosition();
         auto *nav=new QVBoxLayout(sidebar);nav->setContentsMargins(12,12,12,12);nav->setSpacing(3);
         sideScroll->setWidget(sidebar);
-        auto *group=new QButtonGroup(sidebar);auto *pages=new QStackedWidget;layout->addWidget(sideScroll);layout->addWidget(pages,1);
+        auto *group=new QButtonGroup(sidebar);auto *pages=new QStackedWidget;settingsModules=pages;
+        layout->addWidget(sideScroll);layout->addWidget(pages,1);
         auto addModule=[=](QString title,QString icon,QString color,QList<QWidget*> sections){
             auto *entry=new SettingsModuleButton;entry->setObjectName("moduleEntry");entry->setCheckable(true);
             entry->tapFeedback=[this]{if(c.sound)c.sound(SoundFeedback::Tap);};
             auto *bar=sideScroll->verticalScrollBar();
             entry->sidebarScrollable=[bar]{return bar->maximum()>0;};
-            entry->returnPage=[this,bar,start=QPoint(),initial=0,returning=false](QEvent::Type type,const QPoint &p)mutable{
-                if(type==QEvent::TouchBegin){start=p;initial=bar->value();returning=false;return;}
+            entry->stopSidebarCoast=[sideScroll]{return sideScroll->stopCoast();};
+            entry->returnPage=[this,sideScroll,bar,start=QPoint(),initial=0,returning=false,
+                               lastMove=qint64(0),speed=qreal(0)](QEvent::Type type,const QPoint &p,qint64 now)mutable{
+                if(type==QEvent::TouchBegin){
+                    start=p;
+                    initial=bar->value();
+                    returning=false;
+                    lastMove=0;
+                    speed=0;
+                    return;
+                }
                 if(type==QEvent::TouchUpdate&&!returning&&p.y()<start.y()&&initial==bar->maximum()){
                     returning=true;
                     pageTouch(QEvent::TouchBegin,start);
                 }
-                if(returning)pageTouch(type,p);
-                else if(type!=QEvent::TouchCancel)bar->setValue(initial+start.y()-p.y());
+                if(returning){
+                    pageTouch(type,p);
+                    return;
+                }
+                if(type==QEvent::TouchCancel)return;
+                const int before=bar->value();
+                bar->setValue(initial+start.y()-p.y());
+                const int delta=bar->value()-before;
+                if(type==QEvent::TouchUpdate&&delta){
+                    speed=delta/qreal(qMax<qint64>(1,now-lastMove));
+                    lastMove=now;
+                }else if(type==QEvent::TouchEnd&&delta*speed>=0){
+                    sideScroll->startCoastAfterExternalGesture(speed,now-lastMove);
+                }
             };
             entry->setAccessibleName(title);entry->setMinimumHeight(92);
             auto *line=new QHBoxLayout(entry);line->setContentsMargins(14,4,14,4);line->setSpacing(14);
@@ -1934,9 +2867,10 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             auto *heading=new QLabel(title);heading->setObjectName("moduleTitle");v->addWidget(heading);
             for(auto *w:sections)v->addWidget(w);v->addStretch();
             scroll->setWidget(content);content->setAutoFillBackground(false);pages->addWidget(scroll);
-            connect(entry,&QPushButton::clicked,pages,[this,title,pages,scroll]{
+            connect(entry,&QPushButton::clicked,pages,[this,title,pages,scroll,firstWireless=(title=="无线")]() mutable {
                 advanced->selected(title);
-                TouchSettings::switchPage(pages,scroll);
+                TouchSettings::switchPage(pages,scroll,firstWireless);
+                firstWireless=false;
             });
             if(pages->count()==1)entry->setChecked(true);
         };
@@ -1945,8 +2879,12 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             auto *chevron=new QLabel("›",b);chevron->setAttribute(Qt::WA_TransparentForMouseEvents);auto *line=new QHBoxLayout(b);line->setContentsMargins(0,0,25,0);line->addStretch();line->addWidget(chevron);
             chevron->setStyleSheet("color:#8e8e93;font-size:32px;");return b;
         };
+        auto *peakSwitch=new Switch(peak);
+        auto *zebraSwitch=new Switch(zebra);
+        for(auto *toggle:{peakSwitch,zebraSwitch})
+            connect(toggle,&QCheckBox::toggled,this,[this,toggle]{settingsForegroundChanged(toggle);});
         addModule("照片预览","assist","#5856d6",{section("图像辅助",{
-            row("峰值对焦",new Switch(peak)),row("过曝斑马线",new Switch(zebra))}),
+            row("峰值对焦",peakSwitch),row("过曝斑马线",zebraSwitch)}),
             section("显影",{action("白平衡",[this]{showQuick("白平衡",c.whiteBalance);}),action("显影与色彩",[this]{showQuick("显影与色彩",c.color);}),action("照片工具",[this]{QList<QWidget*> items;for(auto *w:c.imageActions)items<<w;showQuick("照片工具",items);})})});
         auto *format=new QComboBox(vault);
         format->addItem("全分辨率 JPEG",false);
@@ -1983,7 +2921,15 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         brightnessRow->layout()->addWidget(settingsBrightness);
         sleepLimit=new QLabel("省电模式下，最长 1 分钟熄屏。");
         sleepLimit->hide();sleepLimit->setObjectName("panelNote");sleepLimit->setWordWrap(true);
-        addModule("显示与亮度","sun","#ff9500",{section("显示",{brightnessRow,pickerRow("显示方向",orientationValues)}),section("外观",{row("浅色界面",preferenceSwitch("浅色界面","lightTheme",[this](bool){applyTheme();}))}),section("锁定",{pickerRow("自动熄屏",sleepValues),sleepLimit}),new HdmiSettings});
+        touchWakeNote=new QLabel;
+        touchWakeNote->setObjectName("panelNote");touchWakeNote->setWordWrap(true);
+        addModule("显示与亮度","sun","#ff9500",{
+            section("显示",{brightnessRow,pickerRow("显示方向",orientationValues)}),
+            section("外观",{row("浅色界面",preferenceSwitch("浅色界面","lightTheme",[this](bool){applyTheme();}))}),
+            section("锁定",{pickerRow("自动熄屏",sleepValues),sleepLimit,
+                row("熄屏后触摸唤醒",preferenceSwitch("熄屏后触摸唤醒","screenTouchWake",[this](bool){
+                    prefs.sync();applySleep();
+                },true)),touchWakeNote}),new HdmiSettings});
         settingsBattery=new QLabel;settingsProtocol=new QLabel;settingsVoltage=new QLabel;
         auto *powerSavingNote=new QLabel("降低 CPU 和 GPU 的频率上限，减少界面动画。进入时关闭 Wi-Fi 和个人热点，可在无线设置中手动开启。");
         powerSavingNote->setObjectName("panelNote");powerSavingNote->setWordWrap(true);
@@ -2028,24 +2974,51 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
 
     }
     bool albumGridActive()const{return activePage==galleryPage&&!photoPanel->isVisible();}
-    void stopAlbumWork(){
+    void invalidateAlbumVolume(const QString &medium){
+        auto known=knownAlbums.find(medium);
+        if(known==knownAlbums.end())return;
+        for(const auto &entry:known->snapshot.photos){
+            const auto key=entry.key();
+            galleryImages.remove(key);
+            galleryThumbnailFailures.remove(key);
+        }
+        known->snapshot={};
+    }
+    void cancelAlbumWork(){
         galleryThumbnails.stop();
         galleryDateBubble->hide();
-        galleryImages.clear();
         if(thumbnailCancel)thumbnailCancel->store(true);
         if(galleryCancel)galleryCancel->store(true);
+        albumScanning=false;
         ++galleryGeneration;
     }
-    int albumTopRow()const{
-        const auto cellHeight=gallery->gridSize().height();
-        return cellHeight>0?gallery->verticalScrollBar()->value()/cellHeight*galleryColumns:0;
+    AlbumGridModel::Anchor albumAnchor()const{
+        return galleryModel->anchor(gallery->verticalScrollBar()->value());
+    }
+    void rememberAlbumAnchor(){
+        if(shownAlbumKey.isEmpty())return;
+        // A medium switch can happen before the replacement snapshot arrives.
+        for(auto &known:knownAlbums){
+            if(known.key!=shownAlbumKey)continue;
+            const auto anchor=albumAnchor();
+            if(anchor.valid)known.anchor=anchor;
+            break;
+        }
+    }
+    void stopAlbumWork(){
+        rememberAlbumAnchor();
+        cancelAlbumWork();
+        if(!photoPanel->isHidden()){photoPanel->hide();albumPhoto->clear();}
+        applyAlbum({}, {}, {});
     }
     static QString albumMonthText(const QDate &month){
         return month.isValid()?month.toString("yyyy年M月"):QString("日期未知");
     }
     void updateAlbumMonth(){
         const auto &months=galleryModel->months();
-        const int index=galleryModel->monthIndex(albumTopRow());
+        const auto &rows=galleryModel->rows();
+        const int line=galleryModel->lineAt(gallery->verticalScrollBar()->value());
+        const int index=rows.isEmpty()?-1:galleryModel->monthIndex(rows[line].first);
         if(visibleGalleryMonth!=index){
             visibleGalleryMonth=index;
             galleryMonth->setText(index>=0?albumMonthText(months.at(index).date):QString());
@@ -2054,104 +3027,205 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
     }
     void resizeAlbumGrid(){
         const auto viewport=gallery->viewport()->size();
-        if(viewport.width()<32||viewport.height()<32)return;
-        const int columns=galleryPage->width()<galleryPage->height()?2:4;
-        const bool reorganize=columns!=galleryColumns;
-        const auto oldMonth=galleryModel->monthIndex(albumTopRow());
-        if(reorganize){
-            galleryColumns=columns;
-            galleryModel->setColumns(columns);
-        }
-        // QListView wraps an item placed exactly on the right boundary.
-        gallery->setGridSize(QSize((viewport.width()-1)/columns,viewport.height()/2));
-        if(reorganize&&oldMonth>=0&&oldMonth<galleryModel->months().size()){
-            gallery->doItemsLayout();
-            gallery->scrollTo(galleryModel->index(galleryModel->months().at(oldMonth).row),QAbstractItemView::PositionAtTop);
-        }
+        if(viewport.isEmpty())return;
+        if(viewport!=galleryModel->layoutViewport())
+            invalidatePagePixels(galleryPage,"gallery layout changed");
+        const auto anchor=albumAnchor();
+        galleryModel->resize(viewport);
+        gallery->restore(anchor);
         updateAlbumMonth();
         scheduleAlbumThumbnails();
     }
     void scheduleAlbumThumbnails(){
-        if(albumGridActive()&&galleryModel->photoCount()>0)galleryThumbnails.start();
+        // A stream of scroll events must not keep moving the deadline.
+        if(albumGridActive()&&!thumbnailWorker&&!galleryThumbnails.isActive()&&galleryModel->photoCount()>0)
+            galleryThumbnails.start();
     }
-    void decodeAlbumThumbnails(){
+    void decodeAlbumThumbnails(int after=-1,int previousFirst=-1,int previousLast=-1,QSize previousLayout={}){
         if(!albumGridActive()||thumbnailWorker||!galleryCancel||galleryCancel->load())return;
-        const int first=albumTopRow();
-        QList<AlbumCatalog::Photo> requested;
-        const auto append=[&](int begin,int end){
-            for(int row=qMax(0,begin);row<qMin(end,galleryModel->rowCount())&&requested.size()<8;++row){
-                const auto *photo=galleryModel->photo(row);
-                if(photo&&!galleryImages.contains(photo->displayPath()))requested.append(*photo);
+        const auto &rows=galleryModel->rows();
+        const auto top=gallery->verticalScrollBar()->value();
+        const int first=galleryModel->lineAt(top),last=galleryModel->lineAt(top+gallery->viewport()->height()-1);
+        const auto layout=galleryModel->layoutViewport();
+        if(first!=previousFirst||last!=previousLast||layout!=previousLayout)after=-1;
+        const AlbumCatalog::Photo *requested=nullptr;
+        int requestedItem=-1;
+        QSize limit;
+        const auto find=[&](int begin,int end){
+            for(int line=qMax(0,begin);line<=qMin(end,int(rows.size())-1)&&!requested;++line){
+                const auto &row=rows[line];
+                for(int item=row.first;item<=row.last;++item){
+                    if(after>=0){
+                        if(item==after)after=-1;
+                        continue;
+                    }
+                    const auto *photo=galleryModel->photo(item);
+                    if(!photo)continue;
+                    const auto key=photo->key();
+                    if(galleryImages.object(key))continue;
+                    const auto *failure=galleryThumbnailFailures.object(key);
+                    if(failure&&!failure->hasExpired())continue;
+                    requested=photo;
+                    requestedItem=item;
+                    const auto frame=galleryModel->frame(item).size().toSize();
+                    limit=frame.expandedTo(QSize(128,128)).boundedTo(QSize(512,512));
+                    break;
+                }
             }
         };
-        // Start with the visible rows, then prefetch a single row on either
-        // side. A reset, fast scrub, or closed gallery never queues the rest.
-        const int visibleEnd=first+3*galleryColumns;
-        append(first,visibleEnd);
-        append(first-galleryColumns,first);
-        append(visibleEnd,visibleEnd+galleryColumns);
-        if(requested.isEmpty())return;
+        find(first,last);
+        find(first-1,first-1);
+        find(last+1,last+1);
+        if(!requested)return;
         const auto canceled=thumbnailCancel=std::make_shared<std::atomic<bool>>(false);
         const auto generation=galleryGeneration;
-        auto decoded=std::make_shared<QVector<QPair<QString,QImage>>>();
-        auto *worker=QThread::create([requested,canceled,decoded]{
-            for(const auto &photo:requested){
-                if(canceled->load())break;
-                decoded->append({photo.displayPath(),PhotoOutput::albumImage(photo.jpeg,photo.raw,QSize(512,512))});
-            }
+        auto decoded=std::make_shared<AlbumCatalog::Image>();
+        auto *worker=QThread::create([entry=*requested,canceled,decoded,limit]{
+            if(!canceled->load())*decoded=AlbumCatalog::decode(entry,limit);
         });
         thumbnailWorker=worker;
-        connect(worker,&QThread::finished,this,[this,generation,decoded]{
+        const QPersistentModelIndex index=galleryModel->index(requestedItem);
+        connect(worker,&QThread::finished,this,[=,id=requested->id(),key=requested->key()]{
             thumbnailWorker=nullptr;
             thumbnailCancel.reset();
-            if(generation==galleryGeneration&&albumGridActive()){
-                for(const auto &entry:*decoded){
-                    auto *pixmap=new QPixmap(QPixmap::fromImage(entry.second));
-                    galleryImages.insert(entry.first,pixmap,qMax(1,pixmap->width()*pixmap->height()*4));
+            const auto *entry=galleryModel->photo(galleryModel->itemForId(id));
+            if(!canceled->load()&&generation==galleryGeneration&&entry&&entry->key()==key){
+                if(decoded->pixels.isNull())galleryThumbnailFailures.insert(key,new QDeadlineTimer(2000));
+                else{
+                    invalidatePagePixels(galleryPage,"gallery thumbnail updated");
+                    galleryThumbnailFailures.remove(key);
+                    galleryImages.insert(key,new AlbumCatalog::Image(*decoded),qMax(qint64(512),qint64(decoded->pixels.sizeInBytes())));
+                    if(index.isValid())gallery->invalidateTiles(galleryModel->hitRect(index.row()));
                 }
-                gallery->viewport()->update();
+                // Continue past this item even if its backoff expires or its
+                // cache entry is evicted during a slow pass.
+                decodeAlbumThumbnails(index.row(),first,last,layout);
+            }else{
+                scheduleAlbumThumbnails();
             }
-            scheduleAlbumThumbnails();
         });
         connect(worker,&QThread::finished,worker,&QObject::deleteLater);
         worker->start(QThread::LowPriority);
     }
-    void loadGallery(){
-        stopAlbumWork();
-        if(photoPanel->isVisible())returnToGrid();
-        galleryMark->setState(TouchSettings::StatusMark::Loading);
-        galleryCancel=std::make_shared<std::atomic<bool>>(false);
-        const auto canceled=galleryCancel;
-        const quint64 generation=galleryGeneration;
-        galleryModel->setPhotos({});
-        gallerySelect->setEnabled(false);
-        galleryTimeline->setMonths({});
-        galleryMonth->clear();
+    void applyAlbum(const QString &key,const AlbumCatalog::Snapshot &snapshot,const AlbumGridModel::Anchor &anchor,bool verified=true){
+        invalidatePagePixels(galleryPage,"gallery catalog changed during page motion");
+        const auto *focused=galleryModel->photo(gallery->currentIndex().row());
+        const auto previousFocus=key==shownAlbumKey&&focused?focused->id():QString();
+        QScroller::scroller(gallery->viewport())->stop();
+        gridHold.stop();
+        gridTracking=false;
+        shownAlbumKey=key;
+        galleryModel->setPhotos(snapshot.photos,gallery->viewport()->size());
+        galleryTimeline->setMonths(galleryModel->months());
+        galleryPage->layout()->activate();
+        galleryModel->resize(gallery->viewport()->size());
+        const auto item=galleryModel->itemForId(previousFocus);
+        if(item>=0)gallery->setCurrentIndex(galleryModel->index(item));
+        gallery->restore(anchor);
+        gallerySelect->setEnabled(verified&&galleryModel->photoCount()>0);
         visibleGalleryMonth=-1;
-        const auto volume=store[galleryMedium].toObject();
+        galleryMonth->clear();
+        updateAlbumMonth();
+        for(auto selected=gallerySelection.begin();selected!=gallerySelection.end();){
+            const auto *photo=galleryModel->photo(galleryModel->itemForId(selected.key()));
+            if(!photo||photo->selection()!=selected.value())selected=gallerySelection.erase(selected);
+            else ++selected;
+        }
+        refreshGallerySelection();
+        scheduleAlbumThumbnails();
+    }
+    void loadGallery(bool fast=true,bool retryThumbnails=true){
+        invalidatePagePixels(galleryPage,"gallery reload requested");
+        if(photoPanel->isVisible())returnToGrid();
+        rememberAlbumAnchor();
+        cancelAlbumWork();
+        const auto medium=galleryMedium;
+        const auto volume=store[medium].toObject();
         auto path=volume["photo_path"].toString();
-        if(!qEnvironmentVariableIntValue("PHASEONE_APPLIANCE_MANAGED")&&galleryMedium=="internal"&&
+        if(!qEnvironmentVariableIntValue("PHASEONE_APPLIANCE_MANAGED")&&medium=="internal"&&
            !QFileInfo(path).isDir())path=rootPhotos();
         if(path.isEmpty()||(qEnvironmentVariableIntValue("PHASEONE_APPLIANCE_MANAGED")&&!volume["ready"].toBool())){
-            galleryTitle->setText(galleryMedium=="sd"?"SD 卡未就绪":"机内存储未就绪");
+            applyAlbum({}, {}, {});
+            galleryTitle->setText(medium=="sd"?"SD 卡未就绪":"机内存储未就绪");
             galleryMark->setState(TouchSettings::StatusMark::Idle);
             return;
         }
-        galleryTitle->setText("正在读取照片…");
-        auto photos=std::make_shared<QList<AlbumCatalog::Photo>>();
-        auto *worker=QThread::create([path,canceled,photos]{*photos=AlbumCatalog::scan(path,*canceled);});
-        connect(worker,&QThread::finished,this,[this,generation,photos]{
-            if(generation!=galleryGeneration)return;
-            galleryModel->setPhotos(std::move(*photos));
-            gallerySelect->setEnabled(galleryModel->photoCount()>0);
-            galleryTimeline->setMonths(galleryModel->months());
-            galleryTitle->setText(galleryModel->photoCount()?QString("%1 张照片").arg(galleryModel->photoCount()):"尚无照片");
-            galleryMark->setState(TouchSettings::StatusMark::Idle);
-            gallery->scrollToTop();
-            resizeAlbumGrid();
+        const auto key=medium+QChar::Null+volume["device_id"].toVariant().toString()+QChar::Null+QDir::cleanPath(path);
+        auto &known=knownAlbums[medium];
+        if(known.key!=key)known={key,{},{}};
+        if(retryThumbnails)
+            for(const auto &entry:known.snapshot.photos)galleryThumbnailFailures.remove(entry.key());
+        if(shownAlbumKey!=key||known.snapshot.stamp.isEmpty())applyAlbum({}, {}, {});
+        if(shownAlbumKey.isEmpty()){
+            galleryTitle->setText("正在读取照片…");
+            galleryMark->setState(TouchSettings::StatusMark::Loading);
+        }
+        albumScanning=true;
+        const auto canceled=galleryCancel=std::make_shared<std::atomic<bool>>(false);
+        const auto generation=galleryGeneration;
+        const auto previous=known.snapshot;
+        auto stamp=std::make_shared<QString>();
+        auto *probe=QThread::create([path,stamp]{*stamp=AlbumCatalog::volumeStamp(path);});
+        connect(probe,&QThread::finished,this,[=]{
+            if(canceled->load()||generation!=galleryGeneration)return;
+            const auto cached=*stamp==previous.stamp?previous:AlbumCatalog::Snapshot{};
+            if(cached.stamp.isEmpty()){
+                if(!photoPanel->isHidden())returnToGrid();
+                if(!shownAlbumKey.isEmpty())applyAlbum({}, {}, {});
+            }else if(fast&&shownAlbumKey!=key){
+                applyAlbum(key,cached,knownAlbums[medium].anchor,false);
+                updateAlbumTitle(cached);
+            }
+            if(stamp->isEmpty()){
+                finishAlbumScan(medium,key,{},cached,retryThumbnails);
+                return;
+            }
+            auto snapshot=std::make_shared<AlbumCatalog::Snapshot>();
+            auto *worker=QThread::create([=]{*snapshot=AlbumCatalog::scan(path,*canceled,cached,key,*stamp);});
+            connect(worker,&QThread::finished,this,[=]{
+                if(!canceled->load()&&generation==galleryGeneration)finishAlbumScan(medium,key,*snapshot,cached,retryThumbnails);
+            });
+            connect(worker,&QThread::finished,worker,&QObject::deleteLater);
+            worker->start(QThread::LowPriority);
         });
-        connect(worker,&QThread::finished,worker,&QObject::deleteLater);
-        worker->start();
+        connect(probe,&QThread::finished,probe,&QObject::deleteLater);
+        probe->start();
+    }
+    void updateAlbumTitle(const AlbumCatalog::Snapshot &snapshot){
+        invalidatePagePixels(galleryPage,"gallery status changed");
+        galleryTitle->setText(snapshot.stamp.isEmpty()?"无法读取照片目录":
+            snapshot.truncated?QString("最近 %1 张照片").arg(snapshot.photos.size()):
+            snapshot.photos.isEmpty()?QString("尚无照片"):QString("%1 张照片").arg(snapshot.photos.size()));
+        galleryMark->setState(snapshot.stamp.isEmpty()?TouchSettings::StatusMark::Failure:TouchSettings::StatusMark::Idle);
+    }
+    void finishAlbumScan(const QString &medium,const QString &key,const AlbumCatalog::Snapshot &snapshot,
+                          const AlbumCatalog::Snapshot &previous,bool retryThumbnails){
+        albumScanning=false;
+        auto &known=knownAlbums[medium];
+        rememberAlbumAnchor();
+        QSet<QString> keys;
+        bool changed=snapshot.stamp!=previous.stamp||snapshot.photos.size()!=previous.photos.size();
+        for(int i=0;i<snapshot.photos.size();++i){
+            const auto version=snapshot.photos.at(i).key();
+            keys.insert(version);
+            if(!changed&&version!=previous.photos.at(i).key())changed=true;
+        }
+        for(const auto &entry:known.snapshot.photos)
+            if(!keys.contains(entry.key())){
+                galleryImages.remove(entry.key());
+                galleryThumbnailFailures.remove(entry.key());
+                gallerySelection.remove(entry.id());
+            }
+        known.snapshot=snapshot;
+        // A scan can finish after opening a photo. Do not replace a live
+        // viewer unless either the presented frame or its pending target changed.
+        if(photoPanel->isVisible()&&(!keys.contains(albumPhoto->targetKey())||
+           (!albumPhoto->displayedKey().isEmpty()&&!keys.contains(albumPhoto->displayedKey()))))returnToGrid();
+        if(changed||shownAlbumKey!=key)
+            applyAlbum(snapshot.stamp.isEmpty()?QString():key,snapshot,known.anchor);
+        else gallerySelect->setEnabled(galleryModel->photoCount()>0);
+        updateAlbumTitle(snapshot);
+        if(retryThumbnails)scheduleAlbumThumbnails();
     }
     bool canSwipe(QObject *obj){auto *w=qobject_cast<QWidget*>(obj);if(!w)return false;if(quick->isVisible())return false;if(activePage){
             if(photoPanel->isVisible()||!((w==activePage)||activePage->isAncestorOf(w)))return false;
@@ -2166,46 +3240,166 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
     void dragMove(QPoint position){
         lastPos=position;
         const int dy=position.y()-startPos.y();
-        const bool first=!dragging;
-        if(first){
-            if((activePage==galleryPage&&dy<0)||(activePage==settingsPage&&dy>0))return;
-            if(qAbs(dy)<8||qAbs(dy)<=qAbs(position.x()-startPos.x())*1.3)return;
+        if(!dragging){
+            auto *interrupted=settlingPage;
+            if(!interrupted&&((activePage==galleryPage&&dy<0)||(activePage==settingsPage&&dy>0)))return;
+            if(qAbs(dy)<=qAbs(position.x()-startPos.x())*1.3||qAbs(dy)<8)return;
+            releaseRotatedHomeMask();
             dragging=true;
-            direction=dy<0?1:-1;
-            dragPage=activePage?activePage:(direction==1?galleryPage:settingsPage);
-            stopAnimation();
-            dragPage->resize(size());
+            if(interrupted){
+                dragPage=interrupted;
+                dragReturnOpen=settleOpen;
+                dragOrigin=(revealActive()&&dragPage==settingsPage?revealDestination:
+                            compositedPage==dragPage?composedPosition:dragPage->pos()).y();
+                pageComposition.stop();
+                settlingPage=nullptr;
+            }else{
+                dragPage=activePage?activePage:(dy<0?galleryPage:settingsPage);
+                dragReturnOpen=activePage!=nullptr;
+                dragOrigin=dragReturnOpen?0:(dragPage==galleryPage?height():-height());
+                if(!dragReturnOpen&&dragPage==settingsPage&&settingsPage->isHidden()){
+                    const auto mark=settingsMotionMark();
+                    direction=-1;
+                    const QPoint destination(0,qBound(-height(),dragOrigin+dy,0));
+                    settingsPage->resize(size());
+                    startSettingsEntrance(destination);
+                    recordSettingsMotion("entrance.threshold",mark,
+                        compositedPage==settingsPage?"gpu":"native",destination.y());
+                    return;
+                }
+                dragPage->resize(size());
+                dragPage->move(0,dragOrigin);
+                dragPage->show();
+                dragPage->raise();
+                finishPageScroll(dragPage);
+            }
+            direction=dragPage==galleryPage?1:-1;
         }
-        const int origin=activePage?0:direction*height();
-        const int y=dragPage==galleryPage?qBound(0,origin+dy,height()):qBound(-height(),origin+dy,0);
-        // Move the real page on the first touch frame. Full-screen snapshots
-        // and a cold OpenGL context would stall the input event.
-        dragPage->move(0,y);
-        if(first){dragPage->show();dragPage->raise();}
+        const int y=qBound(qMin(0,direction*height()),dragOrigin+dy,qMax(0,direction*height()));
+        movePage(dragPage,QPoint(0,y));
+        if(compositedPage!=dragPage){
+            beginPageComposition(dragPage);
+            queuePagePixels(dragPage);
+        }
     }
     void dragEnd(bool cancelled=false){
         if(dragging){
-            const int dy=(startPos.y()-lastPos.y())*direction;
+            const int dy=(lastPos.y()-startPos.y())*direction*(dragReturnOpen?1:-1);
             const bool committed=!cancelled&&(dy>=qBound(64,height()/12,100)||
                 (dy>=36&&dragClock.elapsed()<350));
-            settle(dragPage,activePage?!committed:committed,false);
-        }
-        tracking=dragging=false;
+            if(!nativeSettingsReveal.ready()||cancelled||dragReturnOpen==committed)
+                finishSettingsReveal(true);
+            settle(dragPage,dragReturnOpen!=committed);
+        }else if(!settlingPage)clearPagePixels();
+        tracking=dragging=trackingSettle=false;
         directTouchTarget.clear();
+        if(settingsPreparationDeferredForGesture){
+            settingsPreparationDeferredForGesture=false;
+            if(!settlingPage&&!activePage)queueSettingsPixels();
+        }
+    }
+    void startPageTracking(const QPoint &position,bool isTouch){
+        tracking=true;
+        touch=isTouch;
+        trackingSettle=settlingPage!=nullptr;
+        startPos=lastPos=position;
+        dragClock.start();
+        if(activePage&&!trackingSettle)queuePagePixels(activePage);
     }
     void pageTouch(QEvent::Type type,const QPoint &position){
-        if(type==QEvent::TouchBegin){
-            tracking=touch=true;
-            startPos=lastPos=position;
-            dragClock.start();
-        }else if(tracking&&touch){
+        if(type==QEvent::TouchBegin)startPageTracking(position,true);
+        else if(tracking&&touch){
             if(type!=QEvent::TouchCancel)dragMove(position);
             if(type!=QEvent::TouchUpdate)dragEnd(type==QEvent::TouchCancel);
         }
     }
 protected:
-    void resizeEvent(QResizeEvent*)override{home->setGeometry(rect());int margin=qMax(12,width()/120),cw=qBound(110,width()/10,196),gap=16;int ch=(height()-2*margin-2*gap)/3;for(int i=0;i<3;++i){capsules[i]->setGeometry(margin,margin+i*(ch+gap),cw,ch);capsules[i+3]->setGeometry(width()-margin-cw,margin+i*(ch+gap),cw,ch);}canvas->setGeometry(cw+margin*2,0,width()-2*(cw+margin*2),height());c.preview->setGeometry(canvas->rect());empty->setGeometry(canvas->rect());for(auto *page:{galleryPage,settingsPage}){page->resize(size());if(page==activePage)page->move(0,0);}}
+    void customEvent(QEvent *event)override{
+        if(event->type()==QEvent::Type(PrepareSettingsEvent)){
+            settingsPreparationQueued=false;
+            captureSettingsPixels();
+        }else if(event->type()==QEvent::Type(SettingsRevealEvent)){
+            if(revealPhase==RevealPhase::Widget){
+                finishSettingsReveal(dragging&&dragPage==settingsPage&&displayAwake&&!QApplication::activeModalWidget());
+            }else if(revealPhase==RevealPhase::NativeStrip||revealPhase==RevealPhase::NativeRetire){
+                if(!displayAwake||QApplication::activeModalWidget())cancelSettingsReveal();
+                else if(revealPhase==RevealPhase::NativeRetire){
+                    recordSettingsMotion("reveal.retire",settingsMotionMark(),"xcb-strip",revealDestination.y());
+                    clearSettingsReveal();
+                }else if(!nativeRevealTarget()||work->working||state()["busy"].toBool())finishSettingsReveal(true);
+                else beginNativeRevealHandoff();
+            }
+        }else if(event->type()==QEvent::Type(TraceSettingsEvent)){
+            const int count=settingsMotionSampleCount;
+            settingsMotionSampleCount=0;
+            const auto fallback=composition?composition->property("fallbackReason").toByteArray():QByteArray();
+            for(int i=0;i<count;++i){
+                const auto &sample=settingsMotionSamples[i];
+                qInfo("page-motion settings %s t_us=%lld duration_us=%lld result=%s y=%d%s%s",
+                    sample.stage,(long long)sample.start,(long long)(sample.end-sample.start),sample.result,
+                    sample.y,fallback.isEmpty()?"":" gl_fallback=",fallback.constData());
+            }
+        }else QWidget::customEvent(event);
+    }
+    void showEvent(QShowEvent *event)override{
+        QWidget::showEvent(event);
+        queueSettingsPixels();
+    }
+    void resizeEvent(QResizeEvent*)override{
+        clearSettingsReveal();
+        settingsLayoutDirty=true;
+        settingsSnapshot.clear();
+        queueSettingsPixels();
+        auto *moving=settlingPage?settlingPage:dragging?dragPage:nullptr;
+        const bool open=settlingPage?settleOpen:dragReturnOpen;
+        if(moving){
+            stopAnimation(false);
+            tracking=dragging=trackingSettle=false;
+            directTouchTarget.clear();
+        }else clearPagePixels();
+        if(quickLayer&&(!quickLayer->isHidden()||prepareQuick.isActive())){
+            completeQuickEntrance();
+        }
+        home->setGeometry(rect());
+        const int margin=qMax(12,width()/120),cw=qBound(110,width()/10,196),gap=16;
+        const int ch=(height()-2*margin-2*gap)/3;
+        for(int i=0;i<3;++i){
+            capsules[i]->setGeometry(margin,margin+i*(ch+gap),cw,ch);
+            capsules[i+3]->setGeometry(width()-margin-cw,margin+i*(ch+gap),cw,ch);
+        }
+        canvas->setGeometry(cw+margin*2,0,width()-2*(cw+margin*2),height());
+        c.preview->setGeometry(canvas->rect());
+        empty->setGeometry(canvas->rect());
+        for(auto *page:{galleryPage,settingsPage}){
+            page->resize(size());
+            if(page==activePage&&page!=moving)page->move(0,0);
+        }
+        if(photoPanel)photoPanel->setGeometry(galleryPage->rect());
+        if(moving){
+            moving->move(0,open?0:(moving==galleryPage?height():-height()));
+            finishPage(moving,open);
+        }
+    }
     bool eventFilter(QObject *obj,QEvent *ev)override{
+        if(ev->type()==QEvent::Expose&&obj==window()->windowHandle()){
+            if(nativeSettingsReveal.ready()&&!static_cast<QWindow *>(obj)->isExposed())
+                cancelSettingsReveal();
+            if(settingsPrewarmPending||settingsLayoutDirty||(composition&&settingsSnapshot.pixels().isNull()))
+                queueSettingsPixels();
+        }
+        if(nativeSettingsReveal.ready()){
+            const auto type=ev->type();
+            if(type==QEvent::PlatformSurface||type==QEvent::Hide||type==QEvent::Close||
+               type==QEvent::WinIdChange||type==QEvent::WindowBlocked||type==QEvent::Move){
+                if(obj==this||obj==window()||obj==window()->windowHandle()){
+                    if(type==QEvent::PlatformSurface){
+                        if(static_cast<QPlatformSurfaceEvent *>(ev)->surfaceEventType()==QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
+                            cancelSettingsReveal();
+                    }else if(type!=QEvent::Move||(obj==this&&!settingsRevealFillsWindow()))cancelSettingsReveal();
+                }
+            }
+        }
+        watchPagePixels(obj,ev);
         if(powerMenu&&powerMenu->isVisible()){
             if(ev->type()==QEvent::KeyPress&&static_cast<QKeyEvent*>(ev)->key()==Qt::Key_Escape){
                 powerMenu->dismiss();return true;
@@ -2225,9 +3419,61 @@ protected:
                 return true;
             }
         }
+        if(obj==galleryPage&&ev->type()==QEvent::Resize)
+            positionGallerySource(static_cast<QResizeEvent *>(ev)->size().width()<540);
         if(QApplication::activeModalWidget())return QWidget::eventFilter(obj,ev);
+        // A native window event precedes QWidgetWindow hit testing. End
+        // the GPU entrance before dispatch only if the same real widget is
+        // under this point in both the displayed and final card positions.
+        if(quickLayer&&quickComposition.state()==QAbstractAnimation::Running&&
+           obj==window()->windowHandle()&&!QApplication::activeModalWidget()){
+            QPoint global;
+            bool freshPress=false;
+            if(ev->type()==QEvent::MouseButtonPress){
+                const auto *mouse=static_cast<QMouseEvent*>(ev);
+                freshPress=mouse->button()==Qt::LeftButton&&
+                    mouse->source()==Qt::MouseEventNotSynthesized;
+                global=mouse->globalPos();
+            }else if(ev->type()==QEvent::TouchBegin){
+                const auto points=static_cast<QTouchEvent*>(ev)->touchPoints();
+                freshPress=points.size()==1;
+                if(freshPress)global=points.first().screenPos().toPoint();
+            }
+            if(freshPress){
+                const auto point=mapFromGlobal(global);
+                const auto shown=point-quickPosition;
+                const auto final=point-quickComposition.endValue().toPoint();
+                if(quick->mask().contains(shown)&&quick->mask().contains(final)&&
+                   quick->childAt(shown)==quick->childAt(final)){
+                    completeQuickEntrance();
+                    return false;
+                }
+            }
+        }
         if(dismissQuickOnOutsidePress(obj,ev))return true;
-        if(obj==gallery->viewport()){
+        const auto type=ev->type();
+        auto *settingsEntry=settlingPage==settingsPage&&settleOpen?qobject_cast<QPushButton *>(obj):nullptr;
+        const bool openingSidebarTap=settlingPage==settingsPage&&settleOpen&&settingsEntry&&
+            settingsEntry->objectName()==QStringLiteral("moduleEntry");
+        if(settlingPage&&!openingSidebarTap&&!tracking&&(type==QEvent::TouchBegin||type==QEvent::MouseButtonPress||
+                                    type==QEvent::MouseButtonDblClick)){
+            auto *target=qobject_cast<QWidget *>(obj);
+            if(target&&(target==this||isAncestorOf(target))){
+                if(type==QEvent::TouchBegin){
+                    const auto points=static_cast<QTouchEvent *>(ev)->touchPoints();
+                    if(points.size()==1){
+                        directTouchTarget=obj;
+                        pageTouch(type,points.first().screenPos().toPoint());
+                    }
+                }else{
+                    const auto *mouse=static_cast<QMouseEvent *>(ev);
+                    if(mouse->button()==Qt::LeftButton)startPageTracking(mouse->globalPos(),false);
+                }
+                ev->accept();
+                return true;
+            }
+        }
+        if(obj==gallery->viewport()&&!trackingSettle){
             const auto type=ev->type();
             if(type==QEvent::Resize)galleryLayout.start();
             if(type==QEvent::TouchBegin||type==QEvent::TouchUpdate||
@@ -2257,8 +3503,7 @@ protected:
                 }
             }
         }
-        const bool overHome=!activePage&&!quick->isVisible()&&(obj==c.preview->viewport()||obj==c.preview->widget()||obj==canvas);
-        const auto type=ev->type();
+        const bool overHome=!activePage&&!trackingSettle&&!quick->isVisible()&&(obj==c.preview->viewport()||obj==c.preview->widget()||obj==canvas);
         if(overHome&&type==QEvent::TouchBegin&&c.preview->property("zoomed").toBool()&&
            !c.preview->property("picking").toBool()){
             const auto points=static_cast<QTouchEvent*>(ev)->touchPoints();
@@ -2277,12 +3522,14 @@ protected:
                     const auto position=points.first().screenPos().toPoint();
                     zoomTapMoved|=(position-zoomTapStart).manhattanLength()>QApplication::startDragDistance();
                     if(type==QEvent::TouchUpdate&&zoomTapMoved){
+                        if(zoomTapLast==zoomTapStart&&c.previewTouchMotion)c.previewTouchMotion(true);
                         if(c.panPhoto)c.panPhoto(position-zoomTapLast);
                         zoomTapLast=position;
                     }
                 }
                 if(type!=QEvent::TouchUpdate){
                     zoomTapTarget.clear();
+                    if(zoomTapMoved&&c.previewTouchMotion)c.previewTouchMotion(false);
                     if(type==QEvent::TouchEnd&&!zoomTapMoved&&c.resetPhotoZoom)c.resetPhotoZoom();
                 }
                 ev->accept();return true;
@@ -2291,23 +3538,27 @@ protected:
         if(overHome&&(ev->type()==QEvent::TouchBegin||ev->type()==QEvent::TouchUpdate)){
             auto points=static_cast<QTouchEvent*>(ev)->touchPoints();
             if(points.size()==2){
-                if(homeSpan<=0&&c.pinchComposition)c.pinchComposition(true);
+                if(homeSpan<=0&&c.previewTouchMotion)c.previewTouchMotion(true);
                 if(dragging)settle(dragPage,false,false);
-                tracking=dragging=false;
+                tracking=dragging=trackingSettle=false;
+                if(!settlingPage)clearPagePixels();
                 directTouchTarget.clear();
                 auto a=points.first().screenPos(), b=points.last().screenPos();
                 auto mid=(a+b)/2;auto span=QLineF(a,b).length();
                 if(homeSpan>0&&span>0&&c.zoomPhoto)c.zoomPhoto(span/homeSpan,homeCenter.toPoint(),mid.toPoint());
+                homePinchTarget=obj;
                 homeSpan=span;homeCenter=mid;ev->accept();return true;
             }
             if(homeSpan>0){ev->accept();return true;}
         }
-        if(homeSpan>0&&(ev->type()==QEvent::TouchEnd||ev->type()==QEvent::TouchCancel)){
+        // Let QWidgetWindow route terminal events to the widget that owns the pinch.
+        if(homePinchTarget==obj&&(type==QEvent::TouchEnd||type==QEvent::TouchCancel)){
+            homePinchTarget.clear();
             homeSpan=0;
-            if(c.pinchComposition)c.pinchComposition(false);
+            if(c.previewTouchMotion)c.previewTouchMotion(false);
             ev->accept();return true;
         }
-        if(photoPanel&&photoPanel->isVisible()&&ev->type()==QEvent::KeyPress&&static_cast<QKeyEvent*>(ev)->key()==Qt::Key_Escape){returnToGrid();return true;}
+        if(photoPanel&&photoPanel->isVisible()&&ev->type()==QEvent::KeyPress&&static_cast<QKeyEvent*>(ev)->key()==Qt::Key_Escape){albumPhoto->escape();return true;}
         if(ev->type()==QEvent::KeyPress&&static_cast<QKeyEvent*>(ev)->key()==Qt::Key_Escape&&
            !QApplication::activeModalWidget()){if(quick->isVisible())closeQuick();else closePage();return true;}
         if(auto *button=qobject_cast<QAbstractButton*>(obj);c.sound&&button&&button->isEnabled()&&button->isDown()){
@@ -2323,12 +3574,22 @@ protected:
             pageTouch(ev->type(),points.isEmpty()?lastPos:points.first().screenPos().toPoint());
             return true;
         }
-        if(ev->type()==QEvent::MouseButtonPress&&canSwipe(obj)&&static_cast<QMouseEvent*>(ev)->button()==Qt::LeftButton){tracking=true;touch=false;startPos=lastPos=static_cast<QMouseEvent*>(ev)->globalPos();dragClock.start();return false;}
-        if(ev->type()==QEvent::MouseMove&&tracking&&!touch){dragMove(static_cast<QMouseEvent*>(ev)->globalPos());return dragging;}
-        if(ev->type()==QEvent::MouseButtonRelease&&tracking&&!touch){bool consumed=dragging;dragEnd();return consumed;}
+        if(ev->type()==QEvent::MouseButtonPress&&canSwipe(obj)&&static_cast<QMouseEvent*>(ev)->button()==Qt::LeftButton){startPageTracking(static_cast<QMouseEvent*>(ev)->globalPos(),false);return false;}
+        if(ev->type()==QEvent::MouseMove&&tracking&&!touch){dragMove(static_cast<QMouseEvent*>(ev)->globalPos());return dragging||trackingSettle;}
+        if(ev->type()==QEvent::MouseButtonRelease&&tracking&&!touch&&static_cast<QMouseEvent*>(ev)->button()==Qt::LeftButton){
+            dragMove(static_cast<QMouseEvent*>(ev)->globalPos());
+            const bool consumed=dragging||trackingSettle;
+            dragEnd();
+            return consumed;
+        }
         return QWidget::eventFilter(obj,ev);
     }
     void applyTheme(){
+        finishSettingsReveal(true);
+        clearSettingsReveal();
+        settingsSnapshot.clear();
+        if(preparedPage)invalidatePagePixels(preparedPage,"theme changed during page motion");
+        completeQuickEntrance();
         const bool light=prefs.value("lightTheme",false).toBool();
         setProperty("lightTheme",light);
         QPalette colors=palette();
@@ -2337,8 +3598,10 @@ protected:
         colors.setColor(QPalette::WindowText,light?QColor("#17202b"):QColor("#f2f4f6"));
         colors.setColor(QPalette::Text,colors.color(QPalette::WindowText));
         setPalette(colors);
+        const QColor fullPageBackground(light?"#edf0f5":"#06080a");
         QString style=
-"QWidget{color:#f2f4f6;font-size:24px;}QWidget#touchShell,QWidget#fullPage{background:#06080a;}"
+            QString("QWidget{color:#f2f4f6;font-size:24px;}QWidget#touchShell,QWidget#fullPage{background:%1;}")
+                .arg(fullPageBackground.name())+
             "QFrame#settingsNav{background:#141416;border-radius:24px;}QFrame#settingsGroup{background:#222224;border-radius:22px;}QPushButton#moduleEntry{background:transparent;border:0;border-radius:14px;}QPushButton#moduleEntry:checked{background:#005aba;}QLabel#moduleTitle{font-size:43px;font-weight:600;padding:0 0 8px 12px;}QPushButton#settingsAction{text-align:left;}QPushButton#wirelessLink{background:transparent;border:0;border-radius:14px;text-align:left;padding-left:26px;font-size:29px;}QPushButton#wirelessLink:pressed{background:rgba(119,153,195,47);}QLabel#activeWifiName{font-size:30px;font-weight:600;}QPushButton#wirelessScan{font-size:22px;text-align:center;}QListWidget#wirelessNetworks{background:transparent;border:0;font-size:27px;}"
             "QWidget#quickPanel,QFrame#settingsCard{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #272d35,stop:1 #1b2027);border:1px solid #4a5058;border-radius:34px;}QFrame#settingsCard QPushButton,QWidget#quickPanel QPushButton{background:transparent;border:0;border-bottom:1px solid #39393d;border-radius:0;padding:15px 6px;}QFrame#settingsCard QPushButton:pressed,QWidget#quickPanel QPushButton:pressed{background:#343439;color:#5ab0ff;}QLabel#cardHeading{padding:6px 0 12px;}QWidget[quickTile=\"true\"]{background:#30353d;border:1px solid #454c56;border-radius:24px;}QWidget#quickPanel QPushButton#gaugeTile,QWidget#quickPanel QPushButton#screenFlip{background:#30353d;border:2px solid #454c56;border-radius:24px;padding:14px 22px;}QWidget#quickPanel QPushButton#gaugeTile:checked{background:#203a58;border-color:#358df1;}QWidget#quickPanel QPushButton#gaugeTile:pressed,QWidget#quickPanel QPushButton#screenFlip:pressed{background:#176bc4;}QLabel#panelNote{color:#aeb7c3;font-size:22px;}"
             "QWidget#segments{background:#343438;border-radius:16px;}QPushButton#segment{background:transparent;border:0;border-radius:13px;text-align:center;padding:5px;}QPushButton#segment:checked{background:#007aff;color:white;}QLabel{background:transparent;border:0;}QLabel#pageHeading{font-size:48px;font-weight:600;}QLabel#cardHeading{font-size:32px;font-weight:600;}"
@@ -2355,13 +3618,10 @@ protected:
             "QTextEdit[failureDetail=true]{background:#272024;color:#f6d9d9;border:1px solid #513538;border-radius:14px;padding:10px;}"
             "QPushButton[dialogPrimary=true]{background:#0567cc;color:white;border:0;text-align:center;}"
             "QPushButton[dialogDanger=true]{background:#a4233a;color:white;border:0;text-align:center;}"
-            "QLabel#galleryMonth{font-size:32px;font-weight:650;padding-left:4px;}"
-            "QLabel#galleryDateBubble{background:rgba(14,21,31,230);color:white;border:1px solid #627387;border-radius:19px;padding:10px 19px;font-size:25px;font-weight:600;}"
-            "QPushButton#galleryDelete,QPushButton#galleryShare,QPushButton#gallerySelect{text-align:center;font-size:30px;font-weight:650;}QPushButton#galleryDelete{background:transparent;color:#ed4256;border:2px solid #ed4256;}QPushButton#galleryDelete:pressed{background:#a4233a;color:white;}QPushButton#galleryShare:pressed{background:#07518f;}QFrame#shareStep{background:#30353d;border:1px solid #454c56;border-radius:22px;}QLabel#shareStepTitle{font-size:30px;font-weight:650;}QLabel#shareFieldName{color:#aeb7c3;font-size:21px;}QLabel#shareFieldValue{font-size:25px;font-weight:560;}QLabel#shareLink{color:#70baff;font-family:monospace;font-size:25px;}"
             "QLabel#moduleLabel{font-size:27px;font-weight:500;}QLabel#moduleLabel[moduleSelected=true]{color:#ffffff;}";
         if(light){
             const QList<QPair<QString,QString>> substitutions={
-                {"#f2f4f6","#18212b"},{"#06080a","#edf0f5"},{"#141416","#e0e5ed"},
+                {"#f2f4f6","#18212b"},{"#141416","#e0e5ed"},
                 {"#222224","#ffffff"},{"#363639","#d6dfeb"},{"#272d35","#fcfdff"},
                 {"#1b2027","#eff3fa"},{"#4a5058","#c3ccda"},{"#39393d","#d4dce7"},
                 {"#343439","#dae5f2"},{"#30353d","#e8eef6"},{"#454c56","#becbdb"},
@@ -2370,7 +3630,7 @@ protected:
                 {"#343438","#d5deeb"},{"#252a2f","#f9fbfe"},{"#41484e","#c7d0dc"},
                 {"#282d32","#f7f9fd"},{"#444c54","#bfcbd9"},{"#252a30","#f6f9fe"},
                 {"#152431","#dbeafe"},{"#111518","#f8fbff"},{"#ff7773","#b72535"},
-                {"#272024","#fff4f4"},{"#f6d9d9","#642029"},{"#513538","#ebc6c8"},{"#70baff","#075ba8"}};
+                {"#272024","#fff4f4"},{"#f6d9d9","#642029"},{"#513538","#ebc6c8"}};
             for(const auto &pair:substitutions)style.replace(pair.first,pair.second);
         }
         style+=QString(
@@ -2390,12 +3650,38 @@ protected:
         ).arg(light?"#e9eff7":"#313b48",light?"#183a61":"#e8f2ff",light?"#bdcce0":"#536379",
               light?"#d2e1f4":"#1f507b",light?"#edf0f4":"#272b31",light?"#6e7b8e":"#8e99a8",
               light?"#a61f34":"#ff8090");
-        setStyleSheet(style);
+        const AlbumTheme album{light};
+        for(const auto *id:{"gallerySelect","galleryShare","galleryDelete"})
+            style+=album.actionStyle(QString("QPushButton#")+id);
+        style+=QString(
+            "QLabel#galleryMonth{color:%1;font-size:32px;font-weight:650;padding-left:4px;}"
+            "QLabel#galleryStatus{color:%1;}"
+            "QLabel#galleryDateBubble{background:%2;color:%3;border:1px solid %4;"
+            "border-radius:16px;padding:10px 19px;font-size:25px;font-weight:600;}"
+            "QPushButton#galleryDelete,QPushButton#galleryShare,QPushButton#gallerySelect{font-size:30px;}"
+            "QPushButton#galleryShare:enabled{background:%5;color:%6;border-color:%6;}"
+            "QPushButton#galleryShare:pressed{background:%7;}"
+            "QPushButton#galleryDelete:enabled{color:%8;border-color:%8;}"
+            "QPushButton#galleryDelete:pressed{background:%9;}"
+            "QPushButton#galleryShare:focus,QPushButton#galleryDelete:focus{border:3px solid %3;}"
+        ).arg(album.muted().name(),album.panel().name(),album.ink().name(),album.border().name(),
+              album.selected().name(),album.accent().name(),album.selectedPressed().name(),
+              album.danger().name(),album.dangerSurface().name());
+        setStyleSheet(style+album.dialogStyle());
+        if(opaqueSettingsPage)opaqueSettingsPage->setBackground(fullPageBackground);
+        albumPhoto->applyTheme();
+        gallerySource->update();
+        galleryTimeline->invalidateGpu();
+        gallery->invalidateTiles();
+        galleryMark->update();
         if(screenSun)screenSun->setPixmap(glyph("sun",light).pixmap(50,50));
         if(home){home->update();canvas->update();empty->setProperty("light",light);empty->update();for(auto *cap:capsules){cap->setProperty("light",light);cap->update();}}
+        settingsLayoutDirty=true;
+        queueSettingsPixels();
     }
 public:
     explicit Shell(const TouchShellControls &controls):c(controls){
+        if(tracePageMotion())settingsMotionClock.start();
         setObjectName("touchShell");setCursor(Qt::BlankCursor);
         setAttribute(Qt::WA_AcceptTouchEvents);
         auto *hdmiTimer=new QTimer(this);
@@ -2416,23 +3702,47 @@ public:
         });
         home=new QWidget(this);canvas=new QWidget(home);canvas->setAttribute(Qt::WA_AcceptTouchEvents);c.preview->setParent(canvas);c.preview->setFrameShape(QFrame::NoFrame);c.preview->viewport()->setAttribute(Qt::WA_AcceptTouchEvents);if(c.preview->widget())c.preview->widget()->setAttribute(Qt::WA_AcceptTouchEvents);empty=new EmptyPhoto(canvas);
         if(GpuCompositionLayer::availablePlatform()){
-            composition=new GpuCompositionLayer(this);
+            composition=new GpuCompositionLayer(this,GpuCompositionLayer::Mode::PreparedTransparent);
             composition->setObjectName("homeGpuComposition");
-            pageComposition.setDuration(190);
-            pageComposition.setEasingCurve(QEasingCurve::OutCubic);
+            composition->onFallback=[this]{
+                settingsSnapshot.clear();
+                restoreCompositedPage();
+            };
+            quickLayer=new GpuCompositionLayer(this,GpuCompositionLayer::Mode::PreparedTransparent);
+            quickLayer->setObjectName("quickGpuComposition");
+            quickLayer->onFallback=[this]{completeQuickEntrance();};
             quickComposition.setDuration(140);
             quickComposition.setEasingCurve(QEasingCurve::OutCubic);
             connect(&quickComposition,&QVariantAnimation::valueChanged,this,[this](const QVariant &position){
-                composition->drawAt(QRect(position.toPoint(),quick->size()));
+                if(quickComposition.state()!=QAbstractAnimation::Running)return;
+                quickPosition=position.toPoint();
+                quickLayer->drawAt(QRect(quickPosition-quickLayer->pos(),quick->size()));
             });
-            connect(&quickComposition,&QVariantAnimation::finished,this,[this]{composition->finish();});
+            connect(&quickComposition,&QVariantAnimation::finished,this,&Shell::completeQuickEntrance);
         }
+        pageComposition.setDuration(190);
+        pageComposition.setEasingCurve(QEasingCurve::OutCubic);
+        connect(&pageComposition,&QVariantAnimation::valueChanged,this,[this](const QVariant &position){
+            if(settlingPage)movePage(settlingPage,position.toPoint());
+        });
+        connect(&pageComposition,&QVariantAnimation::finished,this,[this]{
+            auto *page=settlingPage;
+            settlingPage=nullptr;
+            if(page)finishPage(page,settleOpen);
+        });
+        preparePage.setSingleShot(true);
+        connect(&preparePage,&QTimer::timeout,this,&Shell::capturePagePixels);
+        checkSettings.setSingleShot(true);
+        connect(&checkSettings,&QTimer::timeout,this,&Shell::validateCompositedSettings);
+        prepareQuick.setSingleShot(true);
+        connect(&prepareQuick,&QTimer::timeout,this,&Shell::startQuickEntrance);
         back=new Capsule("back","后背",home);work=new WorkCapsule(home);work->canArmSingle=[this]{return canArmSingle();};work->armSingle=[this]{return armSingle();};assist=new Capsule("assist","辅助",home);battery=new BatteryCapsule(home);battery->detail="电池";storage=new Capsule("storage","—",home);screen=new Capsule("screen","屏幕",home);capsules={back,work,assist,battery,storage,screen};for(auto *cap:capsules)cap->setCheckable(true);
         hideScrollIndicators(c.preview);hideScrollIndicators(c.log);
         for(auto *w:QList<QWidget*>{c.devices,c.iso}+c.whiteBalance+c.color)
             if(auto *combo=qobject_cast<QComboBox*>(w))hideScrollIndicators(combo->view());
         vault=new QWidget(this);vault->hide();for(auto *w:QList<QWidget*>{c.devices,c.iso,c.refresh,c.setIso,c.capture,c.cancel,c.load,c.features,c.status,c.summary,c.log,c.cli}){w->setParent(vault);w->hide();}for(auto *w:c.whiteBalance+c.color){w->setParent(vault);w->hide();}for(auto *w:c.imageActions){w->setParent(vault);w->hide();}
         quick=new TouchSettings::RoundedCard(this);quick->setObjectName("quickPanel");auto *ql=new QVBoxLayout(quick);ql->setContentsMargins(34,27,34,27);auto *qh=new QHBoxLayout;quickTitle=new QLabel;quickTitle->setObjectName("cardHeading");qh->addWidget(quickTitle,1);ql->addLayout(qh);auto *qs=new SettingsScroll;quickBody=new QWidget;quickItems=new QVBoxLayout(quickBody);quickItems->setContentsMargins(0,6,2,6);quickItems->setSpacing(16);qs->setWidget(quickBody);quickBody->setAutoFillBackground(false);ql->addWidget(qs,1);quick->hide();
+        quick->setAttribute(Qt::WA_StyledBackground);
         quickSlide.setTargetObject(quick);
         quickSlide.setPropertyName("pos");
         quickSlide.setDuration(120);
@@ -2522,24 +3832,16 @@ public:
         batteryDetails=new QWidget(vault);
         auto *batteryLayout=new QHBoxLayout(batteryDetails);batteryLayout->setContentsMargins(0,0,0,0);batteryLayout->setSpacing(18);
         batteryDetails->setFixedHeight(batteryGaugeStackHeight);
-        batteryGauge=new StatusGauge("电池组电压","#35cf70",batteryDetails,true);
+        batteryGauge=new StatusGauge("电池组电压","#35cf70",batteryDetails,StatusGauge::Style::Half);
         batteryGauge->setObjectName("batteryVoltageGauge");
         batteryGauge->setFixedHeight(batteryGaugeStackHeight/2);
         auto *gauges=new QVBoxLayout;
         gauges->setSpacing(0);gauges->addWidget(batteryGauge);
-        chargeGauge=new StatusGauge("放电功率","#258eff",batteryDetails,true);
+        chargeGauge=new StatusGauge("放电功率",{},batteryDetails,StatusGauge::Style::BatteryPower);
         chargeGauge->setObjectName("chargePowerGauge");
         chargeGauge->setAccessibleName("放电功率");
         chargeGauge->setFixedHeight(batteryGaugeStackHeight/2);
-        chargeOpacity=new QGraphicsOpacityEffect(chargeGauge);
-        chargeOpacity->setOpacity(1);
-        chargeGauge->setGraphicsEffect(chargeOpacity);
         gauges->addWidget(chargeGauge);
-        chargeTransition.setDuration(245);
-        chargeTransition.setEasingCurve(QEasingCurve::InOutCubic);
-        connect(&chargeTransition,&QVariantAnimation::valueChanged,this,[this](const QVariant &value){
-            chargeOpacity->setOpacity(value.toReal());
-        });
         batteryLayout->addLayout(gauges,1);
         auto *batteryRows=new QVBoxLayout;
         quickCharge=new QLabel("—");quickProtocol=new QLabel("—");
@@ -2550,69 +3852,69 @@ public:
         connect(back,&QPushButton::clicked,this,[this]{if(quickAnchor==back){closeQuick();return;}cameraQuick();});connect(work,&QPushButton::clicked,this,[this]{if(quickAnchor==work){closeQuick();return;}workQuick();});connect(assist,&QPushButton::clicked,this,[this]{if(quickAnchor==assist){closeQuick();return;}assistQuick();});connect(battery,&QPushButton::clicked,this,[this]{if(quickAnchor==battery){closeQuick();return;}showQuick("电池",{batteryDetails},battery);});connect(storage,&QPushButton::clicked,this,[this]{if(quickAnchor==storage){closeQuick();return;}storageQuick();});connect(screen,&QPushButton::clicked,this,[this]{if(quickAnchor==screen){closeQuick();return;}screenQuick();});
         galleryPage=new QWidget(this);
         galleryPage->setObjectName("fullPage");
+        galleryPage->setAttribute(Qt::WA_StyledBackground);
         galleryPage->setProperty("role","gallery");
         galleryPage->setAttribute(Qt::WA_AcceptTouchEvents);
         galleryPage->hide();
         auto *gl=new QVBoxLayout(galleryPage);
         gl->setContentsMargins(22,20,22,20);
         gl->setSpacing(14);
-        auto *galleryHeader=new QGridLayout;
+        galleryHeader=new QGridLayout;
         galleryHeader->setColumnStretch(0,1);
         galleryHeader->setColumnStretch(2,1);
-        galleryHeader->setColumnMinimumWidth(0,305);
-        galleryHeader->setColumnMinimumWidth(2,305);
+        galleryHeader->setColumnStretch(1,3);
         auto *galleryHeading=new QLabel("相册");
         galleryHeading->setObjectName("pageHeading");
         galleryHeader->addWidget(galleryHeading,0,0,Qt::AlignLeft|Qt::AlignVCenter);
         gallerySource=new CapsuleSegments(QStringList{"机内存储","SD 卡"},0,
             [this](int index){changeGalleryMedium(index);},galleryPage);
         gallerySource->setObjectName("gallerySource");
-        gallerySource->setFixedWidth(340);
+        gallerySource->setMinimumSize(146,qRound(146/devicePixelRatioF()));
+        gallerySource->setMaximumWidth(460);
         galleryHeader->addWidget(gallerySource,0,1);
         gallerySelect=albumButton("选择",[this]{
             if(gallerySelecting)clearGallerySelection();
             else{gallerySelecting=true;refreshGallerySelection();}
         });
         gallerySelect->setObjectName("gallerySelect");
-        gallerySelect->setMinimumSize(154,76);
+        gallerySelect->setCheckable(true);
+        gallerySelect->setMinimumSize(154,128);
         galleryShare=albumButton("共享",[this]{
             albumSharing->choose(selectedGalleryPhotos(),galleryMedium,[this]{galleryFilesChanged();});
         });
         galleryShare->setObjectName("galleryShare");
-        galleryShare->setProperty("dialogPrimary",true);
-        galleryShare->setMinimumSize(264,92);
+        galleryShare->setMinimumSize(264,128);
         galleryDelete=albumButton("删除",[this]{
             albumSharing->removePhotos(selectedGalleryPhotos(),galleryMedium,[this]{galleryFilesChanged();});
         });
         galleryDelete->setObjectName("galleryDelete");
-        galleryDelete->setMinimumSize(264,92);
+        galleryDelete->setMinimumSize(264,128);
         galleryHeader->addWidget(gallerySelect,0,2,Qt::AlignRight|Qt::AlignVCenter);
         gl->addLayout(galleryHeader);
         galleryMonth=new QLabel(galleryPage);
         galleryMonth->setObjectName("galleryMonth");
         galleryMonth->setFixedHeight(46);
         gl->addWidget(galleryMonth);
-        gallery=new QListView(galleryPage);
-        galleryModel=new AlbumGridModel(gallery);
-        gallery->setModel(galleryModel);
+        galleryModel=new AlbumGridModel(galleryPage);
+        gallery=new AlbumGridView(galleryModel,galleryPage);
         hideScrollIndicators(gallery);
         gallery->setObjectName("galleryGrid");
-        gallery->setItemDelegate(new AlbumTile(gallery,
-            [this](const QString &path){return galleryImages.object(path);},
-            [this](const QString &path){return std::make_pair(gallerySelecting,gallerySelection.contains(path));}));
-        gallery->setViewMode(QListView::IconMode);
-        gallery->setResizeMode(QListView::Adjust);
-        gallery->setMovement(QListView::Static);
-        gallery->setGridSize(QSize(420,350));
-        gallery->setSpacing(0);
-        gallery->setUniformItemSizes(true);
-        gallery->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        gallery->thumbnail=[this](const QString &key){return galleryImages.object(key);};
+        gallery->selection=[this](const QString &id){return std::make_pair(gallerySelecting,gallerySelection.contains(id));};
         gallery->viewport()->setAttribute(Qt::WA_AcceptTouchEvents);
         connect(gallery,&QListView::clicked,this,[this](const QModelIndex &index){activateGalleryItem(index);});
         galleryThumbnails.setSingleShot(true);galleryThumbnails.setInterval(36);
-        connect(&galleryThumbnails,&QTimer::timeout,this,&Shell::decodeAlbumThumbnails);
+        connect(&galleryThumbnails,&QTimer::timeout,this,[this]{decodeAlbumThumbnails();});
         galleryLayout.setSingleShot(true);galleryLayout.setInterval(0);
         connect(&galleryLayout,&QTimer::timeout,this,&Shell::resizeAlbumGrid);
+        galleryRefresh.setInterval(12000);
+        connect(&galleryRefresh,&QTimer::timeout,this,[this]{
+            if(albumGridActive()&&!albumScanning&&!thumbnailWorker&&!galleryThumbnails.isActive()&&
+               !gridTracking&&!galleryTimeline->isDragging()&&
+               !QApplication::activeModalWidget()&&
+               QScroller::scroller(gallery->viewport())->state()==QScroller::Inactive)loadGallery(true,false);
+        });
+        galleryRefresh.start();
 
         galleryTimeline=new AlbumTimeline(galleryPage);
         connect(gallery->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{
@@ -2625,8 +3927,11 @@ public:
         galleryDateBubble->hide();
         galleryTimeline->preview=[this](int month,int y){
             if(month<0){galleryDateBubble->hide();return;}
-            galleryDateBubble->setText(albumMonthText(galleryModel->months().at(month).date));
-            galleryDateBubble->adjustSize();
+            const auto caption=albumMonthText(galleryModel->months().at(month).date);
+            if(caption!=galleryDateBubble->text()){
+                galleryDateBubble->setText(caption);
+                galleryDateBubble->adjustSize();
+            }
             const auto anchor=galleryTimeline->mapTo(galleryPage,QPoint(5,y));
             galleryDateBubble->move(anchor-QPoint(galleryDateBubble->width(),galleryDateBubble->height()/2));
             galleryDateBubble->raise();galleryDateBubble->show();
@@ -2651,6 +3956,7 @@ public:
         galleryBody->addWidget(galleryTimeline);
         gl->addLayout(galleryBody,1);
         galleryTitle=new QLabel("正在读取照片…");
+        galleryTitle->setObjectName("galleryStatus");
         galleryMark=new TouchSettings::StatusMark(galleryPage,40);
         galleryFooter=new QStackedWidget;
         auto *statusPage=new QWidget;
@@ -2670,42 +3976,27 @@ public:
         auto *photoLayout=new QVBoxLayout(photoPanel);
         photoLayout->setContentsMargins(0,0,0,0);
         photoLayout->setSpacing(0);
-        albumPhoto=new AlbumPhoto(photoPanel,true);
+        albumPhoto=new AlbumPhoto(photoPanel);
         albumPhoto->setObjectName("albumPhoto");
         photoLayout->addWidget(albumPhoto,1);
-        auto *albumBar=new QHBoxLayout;
-        albumBar->setContentsMargins(18,12,18,12);
-        albumBar->addWidget(albumButton("‹  相册",[this]{returnToGrid();}));
-        photoName=new QLabel;
-        photoName->setMinimumWidth(0);
-        photoName->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-        photoName->setWordWrap(true);
-        albumBar->addWidget(photoName,1);
-        auto *photoMark=new TouchSettings::StatusMark(photoPanel,42);
-        albumBar->addWidget(photoMark);
-        auto *fit=albumButton("查看全图",[]{});
-        fit->setCheckable(true);
-        connect(fit,&QPushButton::toggled,this,[this,fit](bool active){
-            albumPhoto->setFillWidth(!active);
-            fit->setText(active?"铺满宽度":"查看全图");
-        });
-        albumBar->addWidget(fit);
-        photoPrevious=albumButton("上一张",[this]{adjacentPhoto(-1);});
-        photoNext=albumButton("下一张",[this]{adjacentPhoto(1);});
-        albumBar->addWidget(photoPrevious);albumBar->addWidget(photoNext);
-        photoLayout->addLayout(albumBar);
-        albumPhoto->feedback=[photoMark,fit](TouchSettings::StatusMark::State status){
-            fit->setEnabled(status==TouchSettings::StatusMark::Success);
-            photoMark->setState(status==TouchSettings::StatusMark::Success?TouchSettings::StatusMark::Idle:status);
-        };
-        albumPhoto->sourceChanged=[this](bool embedded,QSize size){
-            if(gallery->currentIndex().isValid())
-                photoName->setText(QString("%1 · %2 × %3")
-                    .arg(embedded?"IIQ 内嵌预览":"JPEG 预览").arg(size.width()).arg(size.height()));
-        };
+        albumPhoto->back=[this]{returnToGrid();};
+        albumPhoto->adjacent=[this](int direction){adjacentPhoto(direction);};
         albumSharing=new AlbumShare(this);
-        QWidget *sb;settingsPage=page("设置",&sb);settingsPage->setProperty("role","settings");
+        if(fastNativeCold)opaqueSettingsPage=new OpaqueSettingsPage(this);
+        if(enableNativeSettingsReveal){
+            revealWatchdog.setSingleShot(true);
+            revealWatchdog.setTimerType(Qt::PreciseTimer);
+            revealWatchdog.setInterval(160);
+            connect(&revealWatchdog,&QTimer::timeout,this,[this]{
+                recordSettingsMotion("reveal.retire",settingsMotionMark(),"watchdog",revealDestination.y());
+                if(!displayAwake||QApplication::activeModalWidget())cancelSettingsReveal();
+                else finishSettingsReveal(true);
+            });
+        }
+        QWidget *sb;settingsPage=page("设置",&sb,opaqueSettingsPage);settingsPage->setProperty("role","settings");
+        if(!opaqueSettingsPage)settingsPage->setAttribute(Qt::WA_StyledBackground);
         advanced=new ApplianceSettings(this,canvas,prefs);
+        advanced->foregroundChanged=[this](QWidget *widget){settingsForegroundChanged(widget);};
         advanced->storageAction=[this](QString command,QString medium){return settingsStorage(command,medium);};
         advanced->acquireUpdate=[this]{
             if(softwareUpdating()||shutdownPending||diagnostic||turning||awaitingOff||!storageIdle())return false;
@@ -2715,6 +4006,8 @@ public:
         advanced->resetPreferences=[this]{return resetPreferences();};
         advanced->restartApplication=c.restartViewer;
         buildSettings(sb);
+        for(auto *bar:settingsPage->findChildren<QScrollBar *>())
+            connect(bar,&QScrollBar::valueChanged,this,[this,bar]{settingsForegroundChanged(bar->parentWidget());});
         if(qEnvironmentVariableIntValue("PHASEONE_APPLIANCE_MANAGED")){
             auto *web=new WebControl(this,[this](const QJsonObject &request){return webCommand(request);});
             advanced->setWebPairCode(web->pairingCode());
@@ -2722,6 +4015,10 @@ public:
         }
         powerMenu=new PowerMenu(this);
         powerMenu->displayOff=[this]{
+            if(!touchWakesScreen()){
+                if(powerKeyReady)keyWatcher.write("screen-off\n");
+                return;
+            }
             const int off=screenOffSeconds();
             setDisplayPower(false,{"+dpms","dpms","0","0",QString::number(off),"dpms","force","off"});
         };
@@ -2744,7 +4041,12 @@ public:
         });
         connect(&keyWatcher,&QProcess::readyReadStandardOutput,this,[this]{readPowerKeys();});
         connect(&keyWatcher,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,
-                [this](int,QProcess::ExitStatus){QTimer::singleShot(3000,this,[this]{watchPowerKey();});});
+                [this](int,QProcess::ExitStatus){
+            powerKeyReady=false;screenGuardRequested=false;
+            if(!touchWakesScreen()&&touchWakeNote)
+                touchWakeNote->setText("等待电源键就绪，暂不熄屏。");
+            QTimer::singleShot(3000,this,[this]{watchPowerKey();});
+        });
         connect(&keyWatcher,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error){
             if(error==QProcess::FailedToStart)QTimer::singleShot(3000,this,[this]{watchPowerKey();});
         });
@@ -2785,18 +4087,15 @@ public:
             const int estimate=v["estimate"].toInt(-1);
             const bool valid=v["connected"].isBool()&&estimate>=0&&estimate<=100;
             protectBattery(valid?estimate:-1,v["millivolts"].toInt());
-            finishBatteryStartup();
             if(!v["connected"].isBool()){
-                batteryState.remove("calibration_allowed");
-                displayBatteryReadings({},battery->plugged);
+                batteryUnavailable();
+                if(!c.startupBatteryReady)finishBatteryStartup();
                 return;
             }
             batteryState=v;
             const bool full=v["complete"].toBool()&&(!valid||estimate>=20);
             // Display charge tracking independently of the live voltage used for protection.
             battery->batteryPercent=v["soc_estimate"].toInt(full?100:valid?estimate:-1);
-            battery->externalPowerOnly=v["external_power_only"].toBool();
-            battery->setChargerActive(v["charging"].toBool()||full);
             battery->title=battery->batteryPercent>=0?QString::number(battery->batteryPercent)+"%":"—";
             const QString state=v["status"].toString("暂未获取状态");
             battery->detail="电池";
@@ -2804,24 +4103,37 @@ public:
             settingsProtocol->setText(v["protocol"].toString("—"));
             quickCharge->setText(state);quickProtocol->setText(settingsProtocol->text());
             const bool connected=v["connected"].toBool();
-            const bool hadPower=battery->plugged;
-            displayBatteryReadings(v,connected);
+            displayBatteryReadings(v,connected,full);
             battery->plugged=connected;
-            battery->setAccessibleDescription(battery->title+" 电池 · "+state);
             battery->update();
-            if(hadPower!=connected)setChargerConnected(connected);
+            if(valid||!c.startupBatteryReady)finishBatteryStartup();
         });
         connect(&batteryAdc,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error){
-            if(error==QProcess::FailedToStart)finishBatteryStartup();
+            if(error==QProcess::FailedToStart){batteryUnavailable();if(!c.startupBatteryReady)finishBatteryStartup();}
         });
         connect(&powerProc,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this]{powerResult();});
         connect(&powerProc,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error){if(error==QProcess::FailedToStart)powerResult();});
+        auto *batteryDeadline=new QTimer(this); batteryDeadline->setSingleShot(true);
+        connect(&batteryAdc,&QProcess::started,this,[batteryDeadline]{batteryDeadline->start(25000);});
+        connect(&batteryAdc,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),
+            this,[batteryDeadline](int,QProcess::ExitStatus){batteryDeadline->stop();});
+        connect(batteryDeadline,&QTimer::timeout,this,[this]{
+            if(batteryAdc.state()!=QProcess::NotRunning){batteryUnavailable();batteryAdc.kill();}
+        });
         auto readBattery=[this]{
             if(batteryAdc.state()!=QProcess::NotRunning||criticalBatteryScreen)return;
             QStringList args{qEnvironmentVariable("PHASEONE_BATTERY_HELPER",QCoreApplication::applicationDirPath()+"/../share/tools/battery_adc.py")};
             if(startupBatteryCheck)args<<"--startup";
             batteryAdc.start("python3",args);
         };
+        if(c.startupBatteryReady){
+            startupBatteryDeadline.setSingleShot(true);
+            connect(&startupBatteryDeadline,&QTimer::timeout,this,[this]{
+                qWarning("startup_battery_sample_unavailable");
+                finishBatteryStartup();
+            });
+            startupBatteryDeadline.start(6000);
+        }
         batteryTimer=new QTimer(this);connect(batteryTimer,&QTimer::timeout,this,readBattery);batteryTimer->start(2000);QTimer::singleShot(0,this,readBattery);
         auto *temperatureTimer=new QTimer(this);temperatureTimer->setInterval(1000);
         connect(temperatureTimer,&QTimer::timeout,this,[this]{checkCpuTemperature();});
@@ -2838,13 +4150,14 @@ public:
         connect(&displayPoll,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this]{
             const auto output=displayPoll.readAllStandardOutput();
             if(ignoreDisplayPoll){ignoreDisplayPoll=false;return;}
+            if(screenGuardRequested)return;
             if(output.contains("Monitor is Off")||output.contains("Monitor is On"))
                 observeDisplayPower(!output.contains("Monitor is Off"));
         });
         auto *displayTimer=new QTimer(this);
         connect(displayTimer,&QTimer::timeout,this,[this]{
             const bool wakeOnIdle=prefs.value("sleep",0).toInt()>0&&SoundFeedback::enabled(prefs,SoundFeedback::Wake);
-            if(displayPoll.state()==QProcess::NotRunning&&displayCommand.state()==QProcess::NotRunning&&
+            if(!screenGuardRequested&&displayPoll.state()==QProcess::NotRunning&&displayCommand.state()==QProcess::NotRunning&&
                (displayWasOff||sleepCutsPower()||savingPower()||wakeOnIdle))
                 displayPoll.start("xset",{"q"});
         });
@@ -2869,13 +4182,12 @@ public:
         c.cli->setContextMenuPolicy(Qt::NoContextMenu);
         qApp->installEventFilter(this);updateCaptureBlock();updateAssist();applyTheme();applyPowerProfile();applySleep();
         QTimer::singleShot(0,this,[this]{
-            for(auto *page:{galleryPage,settingsPage}){
-                page->ensurePolished();
-                page->layout()->activate();
-            }
+            galleryPage->ensurePolished();
+            galleryPage->layout()->activate();
         });
     }
     ~Shell()override{
+        clearSettingsReveal();
         if(diagnostic){diagnostic->disconnect(this);delete diagnostic.data();}
         brightnessCadence.stop();
         if(thumbnailCancel)thumbnailCancel->store(true);
@@ -2884,12 +4196,16 @@ public:
         ++galleryGeneration;
         for(auto *timer:findChildren<QTimer*>(QString(),Qt::FindDirectChildrenOnly))timer->stop();
         auto processes=findChildren<QProcess*>(QString(),Qt::FindDirectChildrenOnly);
-        processes<<&storageProc<<&boardProc<<&brightnessProc<<&batteryAdc<<&powerProc<<&displayPoll<<&keyWatcher<<&shutdownProcess<<&frequencyPolicy;
+        processes<<&storageProc<<&boardProc<<&brightnessProc<<&batteryAdc<<&powerProc<<&displayPoll<<&displayCommand<<&keyWatcher<<&shutdownProcess<<&frequencyPolicy;
         for(auto *process:processes){
             // QProcess teardown can deliver signals synchronously in Qt 5.
             // Release callbacks while all their shell state still exists.
             QObject::disconnect(process,nullptr,nullptr,nullptr);
             if(process->state()!=QProcess::NotRunning){
+                if(process==&keyWatcher){
+                    process->closeWriteChannel();
+                    if(process->waitForFinished(500))continue;
+                }
                 process->kill();
                 process->waitForFinished(500);
             }

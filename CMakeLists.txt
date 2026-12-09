@@ -79,6 +79,13 @@ if(PHASEONE_LIBRAW_LINK)
 endif()
 include(CTest)
 if(BUILD_TESTING)
+    # The optional fixture is not included in the public source snapshot.
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/capture_lifecycle.cpp")
+        add_executable(phaseone-capture-lifecycle-test tests/capture_lifecycle.cpp)
+        target_link_libraries(phaseone-capture-lifecycle-test PRIVATE Qt${QT_VERSION_MAJOR}::Core)
+        target_compile_options(phaseone-capture-lifecycle-test PRIVATE -UNDEBUG)
+        add_test(NAME capture-lifecycle COMMAND phaseone-capture-lifecycle-test)
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # Run explicitly in an isolated X11 session. It samples the native screen.
         add_executable(phaseone-dialog-corners-x11-test EXCLUDE_FROM_ALL tests/dialog_corners_x11.cpp)
@@ -88,6 +95,17 @@ if(BUILD_TESTING)
     target_link_libraries(phaseone-touch-shell-test PRIVATE Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Gui Qt${QT_VERSION_MAJOR}::Widgets ${PHASEONE_OPENGL_WIDGETS})
     add_test(NAME touch-shell COMMAND phaseone-touch-shell-test)
     set_tests_properties(touch-shell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME battery-runtime COMMAND phaseone-touch-shell-test)
+    set_tests_properties(battery-runtime PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PHASEONE_TEST_BATTERY_RUNTIME=1")
+    add_test(NAME screen-touch-wake COMMAND phaseone-touch-shell-test)
+    set_tests_properties(screen-touch-wake PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PHASEONE_TEST_TOUCH_WAKE=1")
+    foreach(mode startup-zero startup startup-unavailable running)
+        add_test(NAME battery-${mode} COMMAND phaseone-touch-shell-test)
+        set_tests_properties(battery-${mode} PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PHASEONE_TEST_BATTERY_PROTECTION=${mode}")
+    endforeach()
     add_executable(phaseone-wb-test tests/white_balance.cpp qt/white_balance.cpp qt/camera_wb_catalog.cpp)
     target_link_libraries(phaseone-wb-test PRIVATE Qt${QT_VERSION_MAJOR}::Core)
     # Keep mathematical assertions enabled in release builds as well.

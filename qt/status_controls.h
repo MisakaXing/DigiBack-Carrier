@@ -1,19 +1,71 @@
 #pragma once
+
+#include "album_theme.h"
 #include "touch_motion.h"
+#include <QtMath>
 #include <QtWidgets>
 #include <functional>
+#include <optional>
 #include "operation_feedback.h"
 
 class StatusGauge final : public QWidget {
+public:
+    enum class Style { Full, Half, BatteryPower };
+
+private:
     QString reading, caption;
     QColor accent;
     double fraction=-1;
-    bool half,previousValue=false;
+    const Style style;
+    bool previousValue=false,externalPower=false;
+    std::optional<double> displayedPower,targetPower;
+    QVariantAnimation powerMotion;
+
+    void updatePowerReading(){
+        const auto watts=displayedPower.value_or(0.);
+        const bool charging=watts==0.?externalPower:watts>0.;
+        caption=charging?"充电功率":"放电功率";
+        setAccessibleName(caption);
+        const QString sign=watts<0.?"−":watts>0.?"+":"";
+        reading=displayedPower?sign+QString::number(qAbs(watts),'f',1)+" W":QString("—");
+        setAccessibleDescription(previousValue?"上次 "+reading:reading);
+        update();
+    }
+
+    void paintPowerArc(QPainter &p,const QRectF &ring,bool light)const{
+        constexpr double fullScaleWatts=12.;
+        const auto fraction=qBound(-1.,displayedPower.value_or(0.)/fullScaleWatts,1.);
+        if(fraction!=0.){
+            const QColor color(fraction<0.?(light?"#d74449":"#fb666b"):(light?"#22ad68":"#45d489"));
+            p.setPen(QPen(color,12,Qt::SolidLine,Qt::FlatCap));
+            p.drawArc(ring,90*16,qRound(-fraction*90*16));
+            if(qAbs(fraction)>0.06){
+                const auto angle=qDegreesToRadians(90.*(1.-fraction));
+                const QPointF tip=ring.center()+QPointF(qCos(angle),-qSin(angle))*(ring.width()/2.);
+                p.setPen(Qt::NoPen);
+                p.setBrush(color);
+                p.drawEllipse(tip,6,6);
+            }
+        }
+        const auto x=ring.center().x(), y=ring.top();
+        p.setPen(QPen(QColor(light?"#53687d":"#b9c7d7"),2.2,Qt::SolidLine,Qt::RoundCap));
+        p.drawLine(QPointF(x,y-6),QPointF(x,y+7));
+    }
+
 public:
-    StatusGauge(QString label,QColor color,QWidget *parent=nullptr,bool semicircle=false)
-        :QWidget(parent),caption(label),accent(color),half(semicircle){
-        setMinimumHeight(half?245:200);
+    StatusGauge(QString label,QColor color,QWidget *parent=nullptr,Style gaugeStyle=Style::Full)
+        :QWidget(parent),caption(label),accent(color),style(gaugeStyle){
+        setMinimumHeight(style==Style::Full?200:245);
         setAttribute(Qt::WA_TransparentForMouseEvents);
+        if(style==Style::BatteryPower){
+            powerMotion.setDuration(480);
+            powerMotion.setEasingCurve(QEasingCurve::InOutCubic);
+            connect(&powerMotion,&QVariantAnimation::valueChanged,this,[this](const QVariant &value){
+                const auto watts=value.toDouble();
+                displayedPower=qAbs(watts)<0.05?0.:watts;
+                updatePowerReading();
+            });
+        }
     }
     void setReading(QString value,double fill,bool previous=false){
         if(reading==value&&fraction==fill&&previousValue==previous)return;
@@ -23,11 +75,24 @@ public:
         setAccessibleDescription(previousValue?"上次 "+reading:reading);
         update();
     }
-    void setStyle(QString label,QColor color){
-        caption=label;
-        accent=color;
-        setAccessibleName(label);
-        update();
+    void setPowerReading(std::optional<double> watts,bool connected,bool previous){
+        if(watts&&qAbs(*watts)<0.05)watts=0.;
+        if(targetPower==watts&&externalPower==connected&&previousValue==previous)return;
+        const bool changed=targetPower!=watts;
+        const bool animate=watts&&displayedPower&&isVisible()&&!previous&&!TouchMotion::reduced();
+        externalPower=connected;
+        previousValue=previous;
+        targetPower=watts;
+        if(changed||!animate){
+            powerMotion.stop();
+            if(animate){
+                const QSignalBlocker whileRetargeting(&powerMotion);
+                powerMotion.setStartValue(*displayedPower);
+                powerMotion.setEndValue(*watts);
+                powerMotion.start();
+            }else displayedPower=watts;
+        }
+        updatePowerReading();
     }
 protected:
     void paintEvent(QPaintEvent*)override{
@@ -40,6 +105,7 @@ protected:
             p.setPen(QPen(Qt::white,2.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
             p.drawPolyline(QPolygonF({at+QPointF(-6,0),at+QPointF(-2,4),at+QPointF(6,-5)}));
         }
+        const bool half=style!=Style::Full;
         const qreal d=qMax(0.,qMin(half?280.:140.,qMin(width()-30.,half?2.*(height()-72):height()-62.)));
         if(d<=0)return;
         const bool compact=half&&height()<190;
@@ -49,7 +115,9 @@ protected:
         const bool light=TouchSettings::lightTheme(this);
         p.setPen(QPen(QColor(light?"#b5c2d2":"#515862"),12,Qt::SolidLine,Qt::RoundCap));
         p.drawArc(ring,start*16,-span*16);
-        if(fraction>0){
+        if(style==Style::BatteryPower){
+            paintPowerArc(p,ring,light);
+        }else if(fraction>0){
             QLinearGradient gradient(ring.topLeft(),ring.topRight());
             gradient.setColorAt(0,accent.lighter(125));
             gradient.setColorAt(1,accent);
@@ -75,7 +143,7 @@ class CapsuleSegments final : public QAbstractButton {
     QVariantAnimation motion;
     int selected;
     qreal thumb;
-    qreal startX=0;
+    QPointF origin;
     bool dragging=false;
     bool moved=false;
     bool allowReselect=false;
@@ -83,15 +151,27 @@ class CapsuleSegments final : public QAbstractButton {
         motion.stop();motion.setDuration(TouchMotion::duration(150,50));
         motion.setStartValue(thumb);motion.setEndValue(qreal(selected));motion.start();
     }
-    void start(qreal x){motion.stop();startX=x;dragging=true;moved=false;}
-    void moveFinger(qreal x){
-        if(!dragging)return;
-        moved|=qAbs(x-startX)>QApplication::startDragDistance();
-        if(moved){thumb=qBound(0.,labels.size()*x/width()-.5,qreal(labels.size()-1));update();}
+    void cancel(){dragging=false;settle();}
+    void start(QPointF point){
+        if(!rect().contains(point.toPoint()))return;
+        motion.stop();origin=point;dragging=true;moved=false;
     }
-    void finish(qreal x){
+    void moveFinger(QPointF point){
+        if(!dragging)return;
+        const auto delta=point-origin;
+        if(compact&&(!rect().contains(point.toPoint())||
+           (qAbs(delta.y())>2*QApplication::startDragDistance()&&qAbs(delta.y())>qAbs(delta.x())))){
+            cancel();
+            return;
+        }
+        moved|=qAbs(delta.x())>QApplication::startDragDistance();
+        if(moved){thumb=qBound(0.,labels.size()*point.x()/width()-.5,qreal(labels.size()-1));update();}
+    }
+    void finish(QPointF point){
+        if(compact)moveFinger(point);
         if(!dragging)return;
         dragging=false;
+        const auto x=point.x();
         if(x>=0&&x<width()){
             const int index=qMin(int(labels.size())-1,int(labels.size()*x/width()));
             if(index!=selected||allowReselect)choose(index);
@@ -126,20 +206,33 @@ protected:
     void paintEvent(QPaintEvent*)override{
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
         const bool light=TouchSettings::lightTheme(this);
-        p.setPen(hasFocus()?QPen(QColor("#728ba9"),2):QPen(QColor(light?"#bfccdc":"#494e55")));
-        p.setBrush(QColor(light?"#dce5ef":"#30353d"));p.drawRoundedRect(rect().adjusted(1,1,-1,-1),32,32);
+        const AlbumTheme album{light};
+        if(compact){
+            p.setPen(hasFocus()?QPen(album.accent(),2):QPen(album.border()));
+            p.setBrush(isEnabled()?(dragging?album.pressed():album.track()):album.disabledSurface());
+        }else{
+            p.setPen(hasFocus()?QPen(QColor("#728ba9"),2):QPen(QColor(light?"#bfccdc":"#494e55")));
+            p.setBrush(QColor(light?"#dce5ef":"#30353d"));
+        }
+        const int radius=compact?18:32;
+        p.drawRoundedRect(rect().adjusted(1,1,-1,-1),radius,radius);
         const qreal w=(width()-16.)/labels.size();
         QRectF slider(8+thumb*w,8,w,height()-16);
         QLinearGradient gradient(slider.topLeft(),slider.bottomLeft());
         gradient.setColorAt(0,isEnabled()?QColor("#238eff"):QColor("#535b64"));
         gradient.setColorAt(1,isEnabled()?QColor("#0758bc"):QColor("#424951"));
-        p.setPen(Qt::NoPen);p.setBrush(gradient);p.drawRoundedRect(slider,26,26);
-        auto font=p.font();font.setPixelSize(compact?24:29);font.setBold(true);p.setFont(font);
+        p.setPen(Qt::NoPen);
+        if(compact){
+            p.setPen(isEnabled()?QPen(album.accent()):QPen(album.border()));
+            p.setBrush(isEnabled()?(dragging?album.selectedPressed():album.selected()):album.track());
+        }else p.setBrush(gradient);
+        p.drawRoundedRect(slider,compact?12:26,compact?12:26);
+        auto font=p.font();font.setPixelSize(compact?qBound(15,int(w/4.6),29):29);font.setBold(true);p.setFont(font);
         for(int i=0;i<labels.size();++i){
             const qreal x=8+i*w;
             const auto ink=QColor(light&&qAbs(thumb-i)>=.5?"#26394e":"#edf3fb");
             if(compact){
-                p.setPen(ink);
+                p.setPen(!isEnabled()?album.disabled():qAbs(thumb-i)<.5?album.accent():album.ink());
                 p.drawText(QRectF(x,0,w,height()),Qt::AlignCenter,labels[i]);
                 continue;
             }
@@ -166,21 +259,24 @@ protected:
         }
     }
     bool event(QEvent *e)override{
-        if(e->type()==QEvent::TouchCancel){dragging=false;settle();return true;}
+        if(e->type()==QEvent::TouchCancel){cancel();e->accept();return true;}
         if(e->type()==QEvent::TouchBegin||e->type()==QEvent::TouchUpdate||e->type()==QEvent::TouchEnd){
             const auto points=static_cast<QTouchEvent*>(e)->touchPoints();
-            if(points.size()!=1){dragging=false;settle();}
-            else if(e->type()==QEvent::TouchBegin)start(points.first().pos().x());
-            else if(e->type()==QEvent::TouchEnd)finish(points.first().pos().x());
-            else moveFinger(points.first().pos().x());
+            if(points.size()!=1)cancel();
+            else{
+                const auto point=compact?points.first().screenPos()-mapToGlobal(QPoint()):points.first().pos();
+                if(e->type()==QEvent::TouchBegin)start(point);
+                else if(e->type()==QEvent::TouchEnd)finish(point);
+                else moveFinger(point);
+            }
             e->accept();
             return true;
         }
         return QAbstractButton::event(e);
     }
-    void mousePressEvent(QMouseEvent *e)override{if(e->button()==Qt::LeftButton)start(e->pos().x());}
-    void mouseMoveEvent(QMouseEvent *e)override{moveFinger(e->pos().x());}
-    void mouseReleaseEvent(QMouseEvent *e)override{if(e->button()==Qt::LeftButton)finish(e->pos().x());}
+    void mousePressEvent(QMouseEvent *e)override{if(e->button()==Qt::LeftButton)start(e->pos());}
+    void mouseMoveEvent(QMouseEvent *e)override{moveFinger(e->pos());}
+    void mouseReleaseEvent(QMouseEvent *e)override{if(e->button()==Qt::LeftButton)finish(e->pos());}
     void keyPressEvent(QKeyEvent *e)override{
         if(e->key()==Qt::Key_Left||e->key()==Qt::Key_Right){
             const int next=qBound(0,selected+(e->key()==Qt::Key_Right?1:-1),int(labels.size())-1);

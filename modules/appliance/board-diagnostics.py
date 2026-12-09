@@ -2,6 +2,7 @@
 """R414 production diagnostics. Emit JSON lines for the Qt wizard."""
 import base64
 import contextlib
+import ctypes
 from datetime import datetime
 import fcntl
 import io
@@ -11,6 +12,7 @@ import mmap
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import struct
 import subprocess
@@ -46,15 +48,22 @@ def read(path):
     try:
         value = Path(path).read_text(errors="replace").strip()
         if str(path) == "/proc/meminfo":
-            value = value.splitlines()[0]
+            value = value.partition("\n")[0]
         observations[str(path)] = value
         return value
     except OSError as error:
         observations[str(path)] = {"error": str(error)}
         return ""
 
-def run(*args, timeout=4):
-    return subprocess.check_output(args, text=True, timeout=timeout, stderr=subprocess.PIPE)
+def run(*args, timeout=4, env=None):
+    return subprocess.check_output(args, text=True, timeout=timeout, stderr=subprocess.PIPE, env=env)
+
+
+def screen_is_awake():
+    # With DPMS disabled, xset reports no "Monitor is" line.
+    output = run("xset", "q", env=dict(os.environ, LC_ALL="C"))
+    asleep = {"Monitor is Off", "Monitor is in Standby", "Monitor is in Suspend"}
+    return not any(line.strip() in asleep for line in output.splitlines())
 
 def power_device():
     for event in Path("/sys/class/input").glob("event*"):
@@ -62,24 +71,217 @@ def power_device():
             return Path("/dev/input")/event.name
     raise RuntimeError("未找到 RK809 电源键输入设备")
 
+
+class XSyncValue(ctypes.Structure):
+    _fields_ = [("high", ctypes.c_int), ("low", ctypes.c_uint)]
+
+
+class XSyncSystemCounter(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_char_p), ("counter", ctypes.c_ulong),
+                ("resolution", XSyncValue)]
+
+
+class X11Screen:
+    def __init__(self):
+        self.x11 = ctypes.CDLL("libX11.so.6")
+        self.xext = ctypes.CDLL("libXext.so.6")
+        self.x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        self.x11.XOpenDisplay.restype = ctypes.c_void_p
+        self.x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        self.xext.XSyncInitialize.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+        self.xext.XSyncListSystemCounters.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+        self.xext.XSyncListSystemCounters.restype = ctypes.POINTER(XSyncSystemCounter)
+        self.xext.XSyncFreeSystemCounterList.argtypes = [ctypes.POINTER(XSyncSystemCounter)]
+        self.xext.XSyncFreeSystemCounterList.restype = None
+        self.xext.XSyncQueryCounter.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(XSyncValue)]
+        self.xext.DPMSInfo.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(ctypes.c_ubyte)]
+        self.display = self.x11.XOpenDisplay(None)
+        if not self.display:
+            raise RuntimeError("无法连接 X11 显示服务")
+        try:
+            self.idle_counter = self.find_idle_counter()
+        except RuntimeError:
+            self.close()
+            raise
+
+    def find_idle_counter(self):
+        major, minor = ctypes.c_int(), ctypes.c_int()
+        if not self.xext.XSyncInitialize(self.display, ctypes.byref(major), ctypes.byref(minor)):
+            raise RuntimeError("X11 不支持同步计时")
+        count = ctypes.c_int()
+        counters = self.xext.XSyncListSystemCounters(self.display, ctypes.byref(count))
+        if counters:
+            try:
+                for i in range(count.value):
+                    if counters[i].name == b"IDLETIME":
+                        return counters[i].counter
+            finally:
+                self.xext.XSyncFreeSystemCounterList(counters)
+        raise RuntimeError("X11 未提供输入活动计时")
+
+    def idle_seconds(self):
+        value = XSyncValue()
+        if not self.xext.XSyncQueryCounter(self.display, self.idle_counter, ctypes.byref(value)):
+            raise RuntimeError("无法读取 X11 空闲时间")
+        return max(0, value.high << 32 | value.low) / 1000
+
+    def awake(self):
+        level, enabled = ctypes.c_uint16(), ctypes.c_ubyte()
+        if not self.xext.DPMSInfo(self.display, ctypes.byref(level), ctypes.byref(enabled)):
+            raise RuntimeError("无法读取 X11 屏幕状态")
+        return not enabled.value or level.value == 0
+
+    def set_awake(self, awake):
+        if awake:
+            run("xset", "dpms", "force", "on")
+        else:
+            run("xset", "+dpms", "dpms", "0", "0", "0", "dpms", "force", "off")
+
+    def close(self):
+        self.x11.XCloseDisplay(self.display)
+
+
+@contextlib.contextmanager
+def grab_touch_panels(sys_input=Path("/sys/class/input"), dev_input=Path("/dev/input")):
+    # The X server processes touch before Qt receives it. Grab only the Goodix
+    # endpoints before blanking so they cannot reset DPMS while the screen sleeps.
+    # Closing the descriptors releases all grabs, including on helper exit.
+    with contextlib.ExitStack() as panels:
+        grabbed = False
+        for event in sorted(sys_input.glob("event*")):
+            try:
+                name = (event / "device/name").read_text(errors="replace")
+            except FileNotFoundError:
+                continue
+            if "goodix" not in name.casefold():
+                continue
+            stream = panels.enter_context((dev_input / event.name).open("rb", buffering=0))
+            fcntl.ioctl(stream.fileno(), EVIOCGRAB, 1)
+            grabbed = True
+        if not grabbed:
+            raise RuntimeError("未找到 Goodix 触摸设备")
+        yield
+
+
+class TouchWakeGuard:
+    def __init__(self, display, take_input=grab_touch_panels, clock=time.monotonic):
+        self.display, self.take_input, self.clock = display, take_input, clock
+        self.grab = contextlib.ExitStack()
+        self.on = None
+        self.set_timeout(0)
+
+    def set_timeout(self, seconds):
+        self.timeout = seconds
+        self.since = self.clock()
+
+    def observe(self, on):
+        if on == self.on:
+            return
+        if on and self.on is False:
+            self.grab.close()
+            self.since = self.clock()
+        self.on = on
+        emit(event="display-state", screen_on=on)
+
+    def sleep(self, automatic=False):
+        awake = self.display.awake()
+        self.observe(awake)
+        if not awake:
+            return
+        with contextlib.ExitStack() as acquired:
+            acquired.enter_context(self.take_input())
+            if automatic and self.display.idle_seconds() < self.timeout:
+                return
+            self.display.set_awake(False)
+            if not self.display.awake():
+                self.grab = acquired.pop_all()
+                self.observe(False)
+
+    def poll(self):
+        awake = self.display.awake()
+        self.observe(awake)
+        if (awake and self.timeout and self.clock() - self.since >= self.timeout
+                and self.display.idle_seconds() >= self.timeout):
+            self.sleep(automatic=True)
+
+    def close(self):
+        try:
+            if self.on is False:
+                self.display.set_awake(True)
+        finally:
+            self.grab.close()
+            self.display.close()
+
+
 def power_events():
     with power_device().open("rb", buffering=0) as stream:
         fcntl.ioctl(stream.fileno(), EVIOCGRAB, 1)
         emit(event="power-ready")
         fmt = struct.Struct("@llHHi")
         pressed = None
-        while raw := stream.read(32*fmt.size):
-            for _, _, kind, code, state in fmt.iter_unpack(raw):
-                if kind != 1 or code != KEY_POWER:
+        commands = sys.stdin.fileno()
+        buffer = b""
+        guard = None
+        try:
+            while True:
+                sources, _, _ = select.select([stream, commands], [], [], .25 if guard else None)
+                try:
+                    if commands in sources:
+                        data = os.read(commands, 4096)
+                        if not data:
+                            break
+                        buffer += data
+                        while b"\n" in buffer:
+                            line, buffer = buffer.split(b"\n", 1)
+                            command, _, value = line.partition(b" ")
+                            if command == b"screen-guard":
+                                if guard is None:
+                                    run("xset", "+dpms", "dpms", "0", "0", "0")
+                                    guard = TouchWakeGuard(X11Screen())
+                                guard.set_timeout(int(value))
+                            elif command == b"screen-normal":
+                                if guard:
+                                    previous = guard
+                                    guard = None
+                                    previous.close()
+                                    emit(event="display-state", screen_on=True)
+                                if int(value):
+                                    run("xset", "+dpms", "dpms", "0", "0", value.decode())
+                                else:
+                                    run("xset", "-dpms")
+                            elif command == b"screen-off":
+                                if guard is None:
+                                    raise RuntimeError("触摸屏未准备就绪")
+                                guard.sleep()
+                    if guard:
+                        guard.poll()
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                    if guard:
+                        with contextlib.suppress(OSError, RuntimeError, subprocess.SubprocessError):
+                            guard.close()
+                        guard = None
+                    emit(event="screen-guard-error", detail=str(error))
+                if stream not in sources:
                     continue
-                if state == 1:
-                    pressed = time.monotonic()
-                elif state == 0 and pressed is not None:
-                    duration = time.monotonic()-pressed
-                    pressed = None
-                    if duration < 1.2:
-                        awake = "Monitor is Off" not in run("xset","q")
-                        emit(event="power-key", screen_on=awake)
+                raw = stream.read(32 * fmt.size)
+                if not raw:
+                    break
+                for _, _, kind, code, state in fmt.iter_unpack(raw):
+                    if kind != 1 or code != KEY_POWER:
+                        continue
+                    if state == 1:
+                        pressed = time.monotonic()
+                    elif state == 0 and pressed is not None:
+                        duration = time.monotonic() - pressed
+                        pressed = None
+                        if duration < 1.2:
+                            emit(event="power-key", screen_on=screen_is_awake())
+        finally:
+            if guard:
+                guard.close()
 
 def sd_state():
     return photo_storage.status().get("sd", {})
@@ -388,6 +590,10 @@ def rtc_clock(devices):
         date, clock = read(device/"date"), read(device/"time")
         if not date or not clock:
             return "fail", f"{name} · 无法读取时间"
+        try:
+            datetime.strptime(f"{date} {clock}", "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return "fail", f"{name} · 日期或时间无效"
         names.append(f"{name} · {date} {clock}")
     return "pass", " / ".join(names)
 
@@ -402,8 +608,7 @@ def dsi_panel():
 
 def board(include_sd, viewer="", include_hdmi=False):
     probes=[
-        ("CPU 与内存",lambda:probe_label(f"{os.cpu_count()} 核 · "+read("/proc/meminfo").splitlines()[0])
-         if int(os.sysconf("SC_PHYS_PAGES"))>0 else ("fail","无法读取物理内存")),
+        ("CPU 与内存",cpu_memory),
         ("DSI 与背光",dsi_panel),
         ("触摸 I²C1 / GT911",lambda:next((i2c_bound(x) for x in ("1-005d","1-0014")
                                          if (Path("/sys/bus/i2c/devices")/x/"driver").is_symlink()),
@@ -414,10 +619,10 @@ def board(include_sd, viewer="", include_hdmi=False):
         ("PCIe / VT6315N",firewire_bridge),
         ("火线 12 V 使能",firewire_power),
         ("USB Wi-Fi",wifi),
-        ("USB OTG",lambda:probe_label(" · ".join(p.name+" · "+read(p/"state") for p in Path("/sys/class/udc").glob("*")))),
+        ("USB OTG",usb_otg),
         ("USB 主机",lambda:probe_label(" · ".join(p.name+" "+read(p/"product") for p in sorted(Path("/sys/bus/usb/devices").glob("usb*"))))),
         ("Mali GPU",lambda:gpu(viewer)),
-        ("系统温度",lambda:probe_label(" · ".join(read(p/"type")+" "+read(p/"temp") for p in sorted(Path("/sys/class/thermal").glob("thermal_zone*"))))),
+        ("系统温度",system_temperature),
         ("电源键设备",lambda:probe_label(str(power_device()))),
     ]
     emit(event="plan", names=[name for name, _ in probes]+["RTC 时钟", "HDMI / DDC", "SD 卡 / SDMMC0"])
@@ -427,8 +632,7 @@ def board(include_sd, viewer="", include_hdmi=False):
         report("HDMI / DDC",hdmi)
     else:
         emit(event="result", name="HDMI / DDC", status="skip", detail="本次未选")
-    rtc_devices = sorted(device for device in Path("/sys/class/rtc").glob("rtc*")
-                         if (device/"date").is_file() and (device/"time").is_file())
+    rtc_devices = sorted(device for device in Path("/sys/class/rtc").glob("rtc*") if re.fullmatch(r"rtc[0-9]+", device.name))
     report("RTC 时钟", lambda: rtc_clock(rtc_devices) if rtc_devices else ("fail", "未枚举 RTC 时钟"))
     if include_sd:
         report("SD 卡 / SDMMC0",lambda:volume_check("sd"))
@@ -447,13 +651,80 @@ def board(include_sd, viewer="", include_hdmi=False):
     emit(event="inventory", devices=inventory)
     emit(event="done")
 
-def firewire_bridge():
-    for p in Path("/sys/bus/pci/devices").glob("*"):
-        if read(p/"vendor")=="0x1106" and read(p/"device")=="0x3403":
-            return probe_label(f"{p.name} · {read(p/'current_link_speed')} · firewire_ohci"
-                               if (p/"driver").resolve().name=="firewire_ohci" and Path("/dev/fw0").exists() else "",
-                               "已枚举但火线 OHCI 驱动或 cdev 不可用")
-    return "fail","未枚举 1106:3403"
+def firewire_bridge(sysroot=Path("/sys"), devroot=Path("/dev")):
+    pci_root = sysroot / "bus/pci/devices"
+    try:
+        controllers = list(pci_root.iterdir())
+    except OSError:
+        return "fail", "无法读取 PCIe 枚举状态"
+    detail = "未枚举 VT6315N (1106:3403)"
+    matched = bound = incomplete = False
+    for p in controllers:
+        vendor, model = read(p/"vendor"), read(p/"device")
+        if not vendor or not model:
+            incomplete = True
+            continue
+        if (vendor, model) != ("0x1106", "0x3403"):
+            continue
+        matched = True
+        if (p/"driver").resolve().name != "firewire_ohci":
+            continue
+        bound = True
+        for node in (sysroot/"bus/firewire/devices").glob("fw*"):
+            if (not re.fullmatch(r"fw[0-9]+", node.name) or
+                    p.resolve() not in node.resolve().parents or read(node/"is_local") != "1"):
+                continue
+            dev = devroot / node.name
+            if dev.is_char_device() and os.access(dev, os.R_OK | os.W_OK):
+                return "pass", f"{p.name} · firewire_ohci · {node.name}"
+    if bound:
+        detail = "火线桥已绑定驱动，但本地设备节点不可用"
+    elif matched:
+        detail = "已枚举火线桥，但 OHCI 驱动未就绪"
+    elif incomplete:
+        detail = "无法确认全部 PCIe 设备标识"
+    return "fail", detail
+
+
+def cpu_memory():
+    rows = read("/proc/meminfo").splitlines()
+    if not rows or not re.fullmatch(r"MemTotal:\s*[1-9]\d*\s+kB", rows[0]) or not os.cpu_count():
+        return "fail", "无法读取处理器或物理内存容量"
+    return "pass", f"{os.cpu_count()} 核 · {rows[0]}"
+
+
+def system_temperature(root=Path("/sys/class/thermal")):
+    valid, failed = [], []
+    for zone in sorted(root.glob("thermal_zone*")):
+        kind, raw = read(zone/"type") or zone.name, read(zone/"temp")
+        try:
+            value = int(raw)
+            if not -40000 <= value <= 150000:
+                raise ValueError()
+        except ValueError:
+            failed.append(kind)
+        else:
+            valid.append(f"{kind} {value/1000:g} °C")
+    if failed:
+        return "fail", "无法读取有效温度：" + "、".join(failed)
+    return probe_label(" · ".join(valid), "未枚举温度传感器")
+
+
+def usb_otg(root=Path("/sys/class/udc")):
+    labels = {"not attached": "未接主机", "powered": "已供电", "attached": "已连接",
+              "default": "默认态", "addressed": "已分配地址", "configured": "已配置", "suspended": "已挂起",
+              "reconnecting": "重新连接中", "unauthenticated": "未授权"}
+    good, invalid = [], []
+    for p in sorted(root.glob("*")):
+        state = read(p/"state")
+        if state in labels:
+            good.append(f"{p.name} · {labels[state]}")
+        else:
+            invalid.append(p.name)
+    if invalid:
+        return "fail", "控制器状态无法确认：" + "、".join(invalid)
+    return probe_label(" / ".join(good), "未枚举 USB OTG 控制器")
+
 
 def wifi():
     for p in Path("/sys/bus/usb/devices").glob("*"):

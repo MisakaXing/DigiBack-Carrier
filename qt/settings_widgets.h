@@ -1,5 +1,5 @@
 #pragma once
-#include "touch_motion.h"
+#include "settings_transition.h"
 #include <QtWidgets>
 
 // Shared row and section styles for the touch settings pane.
@@ -115,50 +115,27 @@ inline QWidget *section(const QString &heading, QList<QWidget*> rows) {
     return section;
 }
 
-inline void switchPage(QStackedWidget *stack,QWidget *page) {
-    if(stack->currentWidget()==page)return;
-    if(auto *old=stack->findChild<QLabel*>("settingsTransition",Qt::FindDirectChildrenOnly)){
-        old->hide();
-        old->setObjectName({});
-        old->deleteLater();
-    }
-    if(TouchMotion::reduced()){stack->setCurrentWidget(page);return;}
-    auto *previous=stack->currentWidget();
-    const auto snapshot=previous&&previous->isVisible()?previous->grab():QPixmap();
-    stack->setCurrentWidget(page);
-    if(snapshot.isNull())return;
-
-    auto *cover=new QLabel(stack);
-    cover->setObjectName("settingsTransition");
-    cover->setAttribute(Qt::WA_TransparentForMouseEvents);
-    cover->setGeometry(page->geometry());
-    cover->setPixmap(snapshot);
-    auto *effect=new QGraphicsOpacityEffect(cover);
-    effect->setOpacity(1);
-    cover->setGraphicsEffect(effect);
-    cover->raise();
-    cover->show();
-    auto *fade=new QPropertyAnimation(effect,"opacity",cover);
-    fade->setStartValue(1.);
-    fade->setEndValue(0.);
-    fade->setEasingCurve(QEasingCurve::OutCubic);
-    fade->setDuration(160);
-    QObject::connect(fade,&QPropertyAnimation::finished,cover,[cover]{
-        cover->hide();
-        cover->setObjectName({});
-        cover->deleteLater();
-    });
-    fade->start();
-}
-
 class Switch final : public QCheckBox {
 public:
+    // Request switches emit clicked while leaving their state to reflect().
+    enum class Interaction { Toggle, Request };
+
+    bool motionInProgress()const{return slide.state()==QAbstractAnimation::Running;}
+
     void reflect(bool on) {
-        const QSignalBlocker block(source);
+        if(isChecked()!=on||slide.state()==QAbstractAnimation::Running)
+            SettingsScroll::notifyContentChange(this);
+        // A readback is authoritative, even if it repeats the model's value
+        // while an earlier animation is still at the opposite endpoint.
+        const QSignalBlocker blockSource(source), blockSwitch(this);
+        slide.stop();
         source->setChecked(on);
         setChecked(on);
+        position=on?1.:0.;
+        update();
     }
-    explicit Switch(QCheckBox *source) : source(source) {
+    explicit Switch(QCheckBox *source,Interaction interaction=Interaction::Toggle)
+        :source(source),interaction(interaction){
         setAccessibleName(source->text());
         setFocusPolicy(Qt::StrongFocus);
         setFixedSize(94, 62);
@@ -169,16 +146,32 @@ public:
         slide.setEasingCurve(QEasingCurve::OutCubic);
         position = isChecked() ? 1 : 0;
         connect(&slide,&QVariantAnimation::valueChanged,this,[this](QVariant v){position=v.toReal();update();});
-        connect(this,&QCheckBox::toggled,this,[this](bool on){
+        connect(this,&QCheckBox::toggled,this,[this](bool){
+            const bool on=isChecked(); // A model callback may already have reverted a tentative user toggle.
             slide.stop();slide.setDuration(TouchMotion::duration(135,50));
             slide.setStartValue(position);slide.setEndValue(on?1.:0.);slide.start();
         });
     }
 protected:
+    void nextCheckState() override {
+        if(interaction==Interaction::Toggle)QCheckBox::nextCheckState();
+    }
     bool hitButton(const QPoint &p) const override {return rect().contains(p);}
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
+        if(window()->property("albumDialog").toBool()){
+            const AlbumTheme theme{lightTheme(this)};
+            p.setPen(hasFocus()?QPen(theme.accent(),3):QPen(theme.border()));
+            p.setBrush(!isEnabled()?theme.disabledSurface():isChecked()?
+                       (isDown()?theme.selectedPressed():theme.selected()):
+                       (isDown()?theme.pressed():theme.track()));
+            p.drawRoundedRect(QRectF(3,6,88,50),25,25);
+            p.setPen(Qt::NoPen);
+            p.setBrush(!isEnabled()?theme.disabled():isChecked()?theme.accent():theme.muted());
+            p.drawEllipse(QRectF(8+38*position,11,40,40));
+            return;
+        }
         p.setPen(hasFocus()?QPen(QColor("#84baff"),2):QPen(Qt::NoPen));
         p.setBrush(!isEnabled()?QColor(isChecked()?"#537761":"#646871"):
                    isChecked()?QColor("#248944"):QColor("#55555a"));
@@ -188,6 +181,7 @@ protected:
     }
 private:
     QCheckBox *source;
+    Interaction interaction;
     QVariantAnimation slide;
     qreal position;
 };

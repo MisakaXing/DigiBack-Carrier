@@ -1,5 +1,7 @@
 #pragma once
+#include "album_theme.h"
 #include "settings_scroll.h"
+#include "settings_document.h"
 #include "display_paths.h"
 #include "touch_motion.h"
 #include <QtWidgets>
@@ -40,9 +42,9 @@ protected:
     }
 };
 
-class ErrorDetails final : public QTextEdit {
+class ErrorDetails final : public SettingsDocument<QTextEdit> {
 public:
-    explicit ErrorDetails(QWidget *parent=nullptr,int height=120):QTextEdit(parent){
+    explicit ErrorDetails(QWidget *parent=nullptr,int height=120):SettingsDocument<QTextEdit>(parent){
         setObjectName("errorDetails");
         setProperty("failureDetail",true);
         setAccessibleName("故障详情");
@@ -52,12 +54,141 @@ public:
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setFixedHeight(height);
-        QScroller::grabGesture(viewport(),QScroller::TouchGesture);
+        viewport()->setAttribute(Qt::WA_AcceptTouchEvents);
+        auto *scroller=QScroller::scroller(viewport());
+        auto properties=scroller->scrollerProperties();
+        properties.setScrollMetric(QScrollerProperties::HorizontalOvershootPolicy,QScrollerProperties::OvershootAlwaysOff);
+        properties.setScrollMetric(QScrollerProperties::VerticalOvershootPolicy,QScrollerProperties::OvershootAlwaysOff);
+        scroller->setScrollerProperties(properties);
+        coast.setEasingCurve(QEasingCurve::OutCubic);
+        connect(&coast,&QVariantAnimation::valueChanged,this,[this](const QVariant &value){
+            if(TouchMotion::reduced())coast.stop();
+            else if(coast.state()==QAbstractAnimation::Running)verticalScrollBar()->setValue(value.toInt());
+        });
+        const auto invalidate=[this]{stopMotion();};
+        motionWatches={
+            connect(this,&QTextEdit::textChanged,this,invalidate),
+            connect(this,&QTextEdit::selectionChanged,this,invalidate),
+            connect(this,&QTextEdit::cursorPositionChanged,this,invalidate),
+            connect(verticalScrollBar(),&QScrollBar::rangeChanged,this,invalidate)
+        };
         hide();
+    }
+    ~ErrorDetails()override{
+        // Scrollbar/document callbacks cannot access already-destroyed coast state.
+        for(const auto &watch:motionWatches)disconnect(watch);
+        stopMotion();
     }
     void setError(const QString &text){
         const auto shown=DisplayPaths::text(text);
         if(toPlainText()!=shown)setPlainText(shown);
+    }
+protected:
+    bool event(QEvent *event)override{
+        const auto type=event->type();
+        if(type==QEvent::WindowDeactivate||type==QEvent::FocusOut||type==QEvent::KeyPress)stopMotion();
+        return SettingsDocument<QTextEdit>::event(event);
+    }
+    void changeEvent(QEvent *event)override{
+        stopMotion();
+        SettingsDocument<QTextEdit>::changeEvent(event);
+    }
+    bool viewportEvent(QEvent *event)override{
+        const auto type=event->type();
+        if(type==QEvent::Resize||type==QEvent::Hide||type==QEvent::Wheel||
+           type==QEvent::MouseButtonPress||type==QEvent::MouseButtonDblClick)stopMotion();
+        if(type!=QEvent::TouchBegin&&type!=QEvent::TouchUpdate&&
+           type!=QEvent::TouchEnd&&type!=QEvent::TouchCancel)
+            return SettingsDocument<QTextEdit>::viewportEvent(event);
+        event->accept();
+        const auto *touch=static_cast<QTouchEvent *>(event);
+#if QT_VERSION >= QT_VERSION_CHECK(6,0,0)
+        const auto points=touch->points();
+#else
+        const auto points=touch->touchPoints();
+#endif
+        if(type==QEvent::TouchBegin||type==QEvent::TouchCancel||points.size()!=1)stopMotion();
+        if(type==QEvent::TouchCancel||points.size()!=1)return true;
+
+        const auto &point=points.first();
+#if QT_VERSION >= QT_VERSION_CHECK(6,0,0)
+        const QPointF position=point.globalPosition()-viewport()->mapToGlobal(QPoint());
+#else
+        const QPointF position=point.screenPos()-viewport()->mapToGlobal(QPoint());
+#endif
+        auto *scroller=QScroller::scroller(viewport());
+        if(type==QEvent::TouchBegin){
+            // Claim the sequence here so an enclosing settings scroll does
+            // not steal the exception document's touch before QScroller starts.
+            touchClock.start();
+            finger=point.id();
+            dragStart=verticalScrollBar()->value();
+            samples.append({0,position.y()});
+            scroller->handleInput(QScroller::InputPress,position,0);
+        }else if(touchClock.isValid()&&finger==point.id()){
+            const auto now=touchClock.elapsed();
+            if(type==QEvent::TouchUpdate){
+                rememberMove(now,position.y());
+                scroller->handleInput(QScroller::InputMove,position,now);
+            }else{
+                const bool dragged=scroller->state()==QScroller::Dragging&&verticalScrollBar()->value()!=dragStart;
+                const qreal velocity=dragged?releaseVelocity(now):0;
+                // Only this animation owns release. QTextEdit's QScroller
+                // can drag on Qt 5 without advancing the document after lift.
+                stopMotion();
+                startCoast(velocity);
+            }
+        }else{
+            stopMotion();
+        }
+        return true;
+    }
+private:
+    struct Sample { qint64 time; qreal y; };
+    static constexpr int velocityWindow=100; // milliseconds
+    QElapsedTimer touchClock;
+    QVector<Sample> samples;
+    QVariantAnimation coast;
+    QVector<QMetaObject::Connection> motionWatches;
+    int finger=-1,dragStart=0;
+
+    void stopMotion(){
+        coast.stop();
+        samples.clear();
+        touchClock.invalidate();
+        if(QScroller::hasScroller(viewport()))QScroller::scroller(viewport())->stop();
+    }
+    void rememberMove(qint64 now,qreal y){
+        while(!samples.isEmpty()&&now-samples.first().time>velocityWindow)samples.removeFirst();
+        if(!samples.isEmpty()&&y==samples.last().y)return;
+        // A reversal begins a new velocity estimate at the turning point.
+        if(samples.size()>1&&(y-samples.last().y)*(samples.last().y-samples.first().y)<0)
+            samples.erase(samples.begin(),samples.end()-1);
+        samples.append({now,y});
+    }
+    qreal releaseVelocity(qint64 now)const{
+        if(samples.size()<2||now-samples.last().time>55)return 0;
+        // Include time spent stationary before lift and ignore stale movement.
+        for(const auto &sample:samples){
+            const auto elapsed=now-sample.time;
+            if(elapsed<=velocityWindow&&elapsed>=12)return (sample.y-samples.last().y)/elapsed;
+        }
+        return 0;
+    }
+    void startCoast(qreal velocity){
+        if(TouchMotion::reduced()||qAbs(velocity)<.15)return;
+        // OutCubic starts at 3 * distance / duration. Shorten the coast at
+        // an edge to keep that release speed without going past the range.
+        constexpr int duration=300;
+        velocity=qBound(-2.,velocity,2.);
+        auto *bar=verticalScrollBar();
+        const int start=bar->value();
+        const int distance=qBound(bar->minimum()-start,qRound(velocity*duration/3),bar->maximum()-start);
+        if(!distance)return;
+        coast.setDuration(qBound(1,qRound(3*distance/velocity),duration));
+        coast.setStartValue(qreal(start));
+        coast.setEndValue(qreal(start+distance));
+        coast.start();
     }
 };
 
@@ -101,11 +232,15 @@ public:
         transition.setDuration(270);
         transition.setEasingCurve(QEasingCurve::OutCubic);
         connect(&transition,&QVariantAnimation::valueChanged,this,[this](const QVariant &v){reveal=v.toReal();update();});
+        connect(&transition,&QVariantAnimation::finished,this,[this]{
+            setProperty("settingsLivePaint",state==Loading);
+        });
         hide();
     }
     void setState(State next){
         if(state==next)return;
         state=next;
+        setProperty("settingsLivePaint",next!=Idle);
         setProperty("operationState",int(next));
         clock.setInterval(TouchMotion::duration(32,64));
         setVisible(next!=Idle);
@@ -253,17 +388,20 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const QRectF bounds=QRectF(rect()).adjusted(2,2,-2,-2);
-        const QColor red=lightTheme(this)?QColor("#c82137"):QColor("#ff5364");
+        const bool album=window()->property("albumDialog").toBool();
+        const AlbumTheme theme{lightTheme(this)};
+        const QColor red=album?theme.danger():QColor(theme.light?"#c82137":"#ff5364");
         QPainterPath outline;
         outline.addRoundedRect(bounds,17,17);
+        if(album)painter.fillPath(outline,!isEnabled()?theme.disabledSurface():isDown()?theme.dangerSurface():theme.track());
         const QRectF filled(bounds.left(),bounds.top(),bounds.width()*progress,bounds.height());
         painter.save();
         painter.setClipPath(outline);
-        painter.fillRect(filled,QColor("#c82137"));
+        painter.fillRect(filled,QColor(album?"#a61f34":"#c82137"));
         painter.restore();
-        painter.setPen(QPen(red,hasFocus()?3:2));
+        painter.setPen(QPen(album&&hasFocus()?theme.accent():red,hasFocus()?3:2));
         painter.drawPath(outline);
-        painter.setPen(red);
+        painter.setPen(album&&!isEnabled()?theme.disabled():red);
         painter.drawText(bounds,Qt::AlignCenter,text());
         if(progress>0){
             painter.setClipRect(filled);

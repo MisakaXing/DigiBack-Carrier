@@ -28,8 +28,9 @@ struct TouchShellControls {
     std::function<void(QString)> sound;
     std::function<bool()> resetViewerPreferences;
     std::function<void()> restartViewer;
-    std::function<void(bool)> pinchComposition;
+    std::function<void(bool)> previewTouchMotion;
     std::function<void()> resetPhotoZoom;
     std::function<void(QPoint)> panPhoto;
+    std::function<void(QWidget *batteryWarning)> startupBatteryReady;
 };
 QWidget *createTouchShell(const TouchShellControls &controls);

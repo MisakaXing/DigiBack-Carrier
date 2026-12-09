@@ -4,6 +4,7 @@ import contextlib
 import ctypes
 import fcntl
 import ftplib
+import hashlib
 import html
 import importlib.util
 import io
@@ -345,20 +346,53 @@ def wifi_qr(ssid,password):
 def share_page(self, token, entries, ssid, identities):
     path_prefix = "/" + token
     total = sum(section[1] for section in identities.values())
-    body = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>DigiBack Carrier</title>
+    display_size = (f"{total / 1073741824:.2f} GiB" if total >= 1073741824
+                    else f"{total / 1048576:.1f} MiB" if total >= 1048576
+                    else f"{(total + 1023) // 1024} KiB" if total else "0 B")
+    body = f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>相册共享 · DigiBack Carrier</title>
 <style>
-:root{{color-scheme:light dark;--ink:#edf3fb;--secondary:#9ba9ba;--card:#1c2026;--base:#080b10}}
-@media(prefers-color-scheme:light){{:root{{--ink:#152238;--secondary:#52657b;--card:#fff;--base:#edf0f5}}}}
-*{{box-sizing:border-box}}body{{margin:0;background:var(--base);color:var(--ink);font:17px system-ui,sans-serif}}
-main{{max-width:580px;margin:12vh auto;padding:24px}}header{{font-size:14px;letter-spacing:.12em;color:var(--secondary)}}
-section{{margin-top:20px;border-radius:26px;background:var(--card);padding:30px}}h1{{margin:0;font-size:34px}}
-p{{line-height:1.55;color:var(--secondary)}}a{{display:block;border-radius:16px;padding:17px;text-align:center;
-text-decoration:none;background:#007aff;color:white;font-weight:650}}
-</style><main><header>DIGIBACK CARRIER</header><section><h1>下载照片</h1>
-<p>{len(entries)} 个文件 · {total / 1048576:.1f} MB<br>{html.escape(ssid)}</p>
-<a href="{path_prefix}/photos.zip" download>下载 ZIP</a></section>
-<p><a href="/" style="background:transparent;color:inherit">打开机身控制页</a></p></main></html>""".encode()
+:root{{color-scheme:dark;--page:#101215;--panel:#222224;--line:#424a54;--text:#f2f4f6;--muted:#aeb7c3;
+--link:#8bc6ff;--accent:#0089ff;--on-accent:#071a2d;--selected:#244666;
+font:100%/1.5 system-ui,-apple-system,"PingFang SC",sans-serif}}
+@media(prefers-color-scheme:light){{:root{{color-scheme:light;--page:#edf0f5;--panel:#fcfdff;--line:#a2adba;--text:#18212b;--muted:#526173;--link:#075ba8;--accent:#005eb8;--on-accent:#fff;--selected:#d1e7fc}}}}
+*{{box-sizing:border-box}}
+body{{margin:0;background:var(--page);color:var(--text)}}
+header{{background:var(--panel);border-bottom:1px solid var(--line);padding-top:env(safe-area-inset-top)}}
+.bar,main{{padding-inline:max(16px,env(safe-area-inset-left)) max(16px,env(safe-area-inset-right));margin-inline:auto}}
+.bar{{min-height:54px;max-width:64rem;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}}
+.bar strong{{font-size:1rem}}
+a{{color:var(--link)}}
+.control,.download{{min-height:48px;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:650;text-decoration:none}}
+.control{{padding-inline:4px}}
+.control:hover{{text-decoration:underline}}
+main{{max-width:35rem;padding-block:clamp(22px,7vh,72px) max(24px,env(safe-area-inset-bottom))}}
+article{{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:clamp(18px,4vw,30px)}}
+h1,p,dl,dd{{margin:0}}
+h1{{font-size:clamp(1.375rem,4vw,1.625rem);line-height:1.3}}
+.summary{{margin-top:8px;color:var(--muted);font-variant-numeric:tabular-nums}}
+dl{{margin:24px 0;border-block:1px solid var(--line);display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;padding-block:14px}}
+dt{{color:var(--muted)}}dd{{min-width:0;overflow-wrap:anywhere;text-align:end}}
+.download{{width:100%;padding:11px 14px;border-radius:9px;background:var(--accent);color:var(--on-accent);text-align:center}}
+.download:active{{transform:translateY(1px)}}
+svg{{width:22px;height:22px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}}
+a:focus-visible{{outline:3px solid var(--link);outline-offset:3px}}
+#download-status{{font-size:1rem;overflow-wrap:anywhere;color:var(--text)}}
+#download-status:not(:empty){{margin-top:12px}}
+@media(max-width:22rem){{dl{{grid-template-columns:minmax(0,1fr);gap:4px}}dd{{text-align:start}}}}
+@media(forced-colors:active){{.download{{border:1px solid LinkText}}}}
+</style><script defer src="{path_prefix}/download.js"></script></head><body>
+<header><div class="bar"><strong>DigiBack Carrier</strong><a class="control" href="/">机身控制</a></div></header>
+<main><article aria-labelledby="title"><h1 id="title">相册共享</h1>
+<p class="summary">{len(entries)} 个文件，原始大小 {display_size}</p>
+<dl><dt>机身热点</dt><dd><bdi>{html.escape(ssid) or "未提供"}</bdi></dd></dl>
+<a class="download" id="share-download" data-source-bytes="{total}" href="{path_prefix}/photos.zip" download>
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></svg>下载 ZIP</a>
+<p id="download-status" role="status" aria-live="polite" aria-atomic="true"></p>
+</article></main></body></html>""".encode()
     self.send_response(200)
     self.send_header("Content-Type", "text/html; charset=utf-8")
     self.send_header("Content-Length", str(len(body)))
@@ -369,7 +403,7 @@ text-decoration:none;background:#007aff;color:white;font-weight:650}}
 
 
 
-def share_download(self, entries, identities):
+def stream_zip(self, entries, identities):
     try:
         check_zip_capacity(available_memory(), len(entries))
         # Verify storage still exists before starting the response.
@@ -415,6 +449,163 @@ def share_download(self, entries, identities):
     except (OSError, RuntimeError):
         self.close_connection = True
 
+
+
+# Range-capable transfers never cache ZIP payloads, only its framing and offsets.
+# A plain GET remains one pass: no initial CRC scan and no temporary ZIP on flash.
+RANGE_SOURCE_LIMIT = 128 * 1024 * 1024
+RANGE_FILE_LIMIT = 128
+RANGE_BLOCK = 256 * 1024
+
+
+def zip_plan(entries, identities):
+    metadata = []  # (archive offset, length, inline bytes or source path)
+    class Index:
+        size = 0
+        payload = False
+
+        def write(self, data):
+            length = len(data)
+            if not self.payload and length:
+                metadata.append((self.size, length, bytes(data)))
+            self.size += length
+            return length
+
+        def flush(self):
+            pass
+
+    index = Index()
+    checksum = hashlib.sha256()
+    with zipfile.ZipFile(index, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
+        for path, name in entries:
+            expected, size, preview = identities[path]
+            if preview or size != expected[2]:
+                raise ValueError("文件不能按范围下载")
+            info = zipfile.ZipInfo(name)
+            info.file_size = size
+            with open_selected(path, expected) as source, archive.open(info, "w") as member:
+                start = index.size
+                if size:
+                    metadata.append((start, size, path))
+                index.payload = True
+                while chunk := source.read(RANGE_BLOCK):
+                    checksum.update(chunk)
+                    member.write(chunk)
+                index.payload = False
+                if index.size - start != size or file_identity(os.fstat(source.fileno())) != expected:
+                    raise RuntimeError("照片已变化，请重新选择")
+    for _, _, data in metadata:
+        if isinstance(data, bytes):
+            checksum.update(data)
+    return tuple(metadata), index.size, '"' + checksum.hexdigest() + '"'
+
+
+def parse_range(value, size):
+    # One byte range per request; parallel clients issue independent requests.
+    if len(value) > 90:
+        raise ValueError()
+    m = re.fullmatch(r"bytes=(\d{0,20})-(\d{0,20})", value, re.ASCII)
+    if not m or not any(m.groups()):
+        raise ValueError()
+    left, right = m.groups()
+    if left:
+        low = int(left)
+        high = min(int(right), size - 1) if right else size - 1
+    else:
+        low, high = max(0, size - int(right)), size - 1
+    if not 0 <= low <= high < size:
+        raise ValueError()
+    return low, high
+
+
+def zip_headers(self, code, length=None, tag=None, interval=None, ranges="bytes"):
+    self.send_response(code)
+    self.send_header("Content-Type", "application/zip")
+    self.send_header("Content-Disposition", 'attachment; filename="DigiBack-Photos.zip"')
+    self.send_header("Accept-Ranges", ranges)
+    self.send_header("Cache-Control", "no-store")
+    self.send_header("Connection", "close")
+    if length is not None:
+        self.send_header("Content-Length", str(length))
+    if tag:
+        self.send_header("ETag", tag)
+    if interval:
+        self.send_header("Content-Range", interval)
+    self.end_headers()
+
+
+def share_download(self, entries, identities, token):
+    head = self.command == "HEAD"
+    header = self.headers.get("Range")
+    if not self.server.zip_readers.acquire(blocking=False):
+        self.send_error(503, "Download busy")
+        return
+    try:
+        if not head and not header:
+            return stream_zip(self, entries, identities)
+        eligible = (len(entries) <= RANGE_FILE_LIMIT
+                    and sum(row[1] for row in identities.values()) <= RANGE_SOURCE_LIMIT
+                    and not any(row[2] for row in identities.values()))
+        if eligible:
+            check_zip_capacity(available_memory(), len(entries))
+            for path, _ in entries:
+                with open_selected(path, identities[path][0]):
+                    pass
+            key = (token, tuple((p, n, identities[p]) for p, n in entries))
+            with self.server.zip_plan_lock:
+                # Four small indexes avoid repeatedly rescanning interleaved downloads.
+                # Each holds only framing and file coordinates (no payload or live FDs).
+                cache = self.server.zip_plan_cache
+                if key not in cache:
+                    cache[key] = zip_plan(entries, identities)
+                    if len(cache) > 4:
+                        cache.popitem(last=False)
+                cache.move_to_end(key)
+                metadata, size, tag = cache[key]
+            # It may have expired/revoked/replaced during the CRC pass.
+            renewed = share_session(token)
+            if not renewed or renewed[1] != identities:
+                return self.send_error(404)
+            low, high = 0, size - 1
+            partial = not head and header and self.headers.get("If-Range", tag) == tag
+            if partial:
+                try:
+                    low, high = parse_range(header, size)
+                except ValueError:
+                    return zip_headers(self, 416, 0, tag, f"bytes */{size}")
+            zip_headers(self, 206 if partial else 200, high-low+1, tag,
+                        f"bytes {low}-{high}/{size}" if partial else None)
+            if head:
+                return
+            try:
+                for offset, length, source in metadata:
+                    start, end = max(low, offset), min(high+1, offset+length)
+                    if start >= end:
+                        continue
+                    if isinstance(source, bytes):
+                        self.wfile.write(source[start-offset:end-offset])
+                    else:
+                        with open_selected(source, identities[source][0]) as stream:
+                            stream.seek(start-offset)
+                            remaining = end-start
+                            while remaining:
+                                chunk = stream.read(min(RANGE_BLOCK, remaining))
+                                if not chunk:
+                                    raise RuntimeError("照片传输中断")
+                                remaining -= len(chunk)
+                                # Detect changes before committing the final fragment to the wire.
+                                if not remaining and file_identity(os.fstat(stream.fileno())) != identities[source][0]:
+                                    raise RuntimeError("照片已变化")
+                                self.wfile.write(chunk)
+            except (RuntimeError, OSError):
+                self.close_connection = True
+        elif head:
+            zip_headers(self, 200, ranges="none")
+        else:
+            # RFC permits ignoring Range. Never pretend a generated preview supports it.
+            stream_zip(self, entries, identities)
+    finally:
+        self.server.zip_readers.release()
 
 
 def share_session(token):

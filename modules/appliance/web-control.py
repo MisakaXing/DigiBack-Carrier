@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """DigiBack's hotspot-only HTTP service and on-device control bridge."""
 import argparse
+from collections import OrderedDict
 import contextlib
 import hashlib
 import hmac
@@ -9,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import io
 import ipaddress
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -22,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import NamedTuple
 from urllib.parse import parse_qs, quote, urlsplit
 
 sys.dont_write_bytecode = True
@@ -69,56 +72,116 @@ class Camera:
             self.lock.release()
 
 
+class VolumeUnavailable(RuntimeError):
+    pass
+
+
+class PhotoSnapshot(NamedTuple):
+    stamp: tuple
+    scanned: float
+    version: str
+    rows: dict
+
+
 class Catalog:
+    THUMB_MAX_BYTES = 8 * 1024 * 1024
+    THUMB_MAX_ENTRIES = 128
+
     def __init__(self):
         self.secret = secrets.token_bytes(32)
         self.media = {}
-        self.lock = threading.Lock()
+        self.locks = {medium: threading.Lock() for medium in ("internal", "sd")}
         self.decode = threading.BoundedSemaphore(1)
         self.full_decode = threading.BoundedSemaphore(1)
+        # The decode semaphore also serializes thumbnail cache access.
+        self.thumbnails = OrderedDict()
+        self.thumbnail_bytes = 0
 
-    def photos(self, medium):
-        with self.lock:
-            cached = self.media.get(medium)
-            if cached and time.monotonic() - cached[0] < 8:
-                return cached[1]
-            groups = {}
+    def remember_thumbnail(self, key, content):
+        size = len(content)
+        if size > self.THUMB_MAX_BYTES:
+            return
+        while (len(self.thumbnails) >= self.THUMB_MAX_ENTRIES
+               or self.thumbnail_bytes + size > self.THUMB_MAX_BYTES):
+            _, old = self.thumbnails.popitem(last=False)
+            self.thumbnail_bytes -= len(old)
+        self.thumbnails[key] = content
+        self.thumbnail_bytes += size
+
+    @staticmethod
+    def volume_stamp(fd):
+        info = os.fstat(fd)
+        mount_id = ""
+        if sys.platform == "linux":
+            with open(f"/proc/self/fdinfo/{fd}") as fdinfo:
+                mount_id = next((line.split()[1] for line in fdinfo if line.startswith("mnt_id:")), "")
+        return info.st_dev, info.st_ino, mount_id
+
+    def scan(self, mount, stamp):
+        def walk_error(error):
+            if not isinstance(error, FileNotFoundError):
+                raise error
+
+        groups = {}
+        for root in (mount / "photo", mount / "photos"):
             try:
-                with album.open_volume(medium) as (mount, fd):
-                    device = os.fstat(fd).st_dev
-                    for root in (mount / "photo", mount / "photos"):
-                        if not root.is_dir() or root.is_symlink():
-                            continue
-                        for folder, dirs, files in os.walk(root):
-                            dirs[:] = [name for name in dirs if not name.startswith(".")]
-                            for name in files:
-                                path = Path(folder) / name
-                                suffix = path.suffix.lower()
-                                if name.startswith(".") or suffix not in (".jpg", ".jpeg", ".iiq"):
-                                    continue
-                                try:
-                                    info = path.lstat()
-                                except OSError:
-                                    continue
-                                if info.st_dev != device or not stat.S_ISREG(info.st_mode):
-                                    continue
-                                group = groups.setdefault((folder, path.stem.casefold()), {"date":0})
-                                key = "raw" if suffix == ".iiq" else "jpeg"
-                                if key not in group or suffix == ".jpg":
-                                    group[key] = (path, album.file_identity(info))
-                                group["date"] = max(group["date"], info.st_mtime_ns)
-            except (OSError, RuntimeError):
-                groups.clear()
-            rows = {}
-            for photo in sorted(groups.values(), key=lambda value: value["date"], reverse=True):
-                path, identity = photo.get("jpeg") or photo["raw"]
-                identifier = hmac.new(self.secret, os.fsencode(path) + repr(identity).encode(), hashlib.sha256)
-                rows[identifier.hexdigest()[:24]] = photo
-            self.media[medium] = time.monotonic(), rows
-            return rows
+                is_directory = stat.S_ISDIR(root.lstat().st_mode)
+            except FileNotFoundError:
+                continue
+            if not is_directory:
+                continue
+            for folder, dirs, files in os.walk(root, onerror=walk_error):
+                dirs[:] = [name for name in dirs if not name.startswith(".")]
+                for name in sorted(files):
+                    path = Path(folder) / name
+                    suffix = path.suffix.lower()
+                    if name.startswith(".") or suffix not in (".jpg", ".jpeg", ".iiq"):
+                        continue
+                    try:
+                        info = path.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if info.st_dev != stamp[0] or not stat.S_ISREG(info.st_mode):
+                        continue
+                    group = groups.setdefault((folder, path.stem.casefold()), {"date": 0})
+                    key = "raw" if suffix == ".iiq" else "jpeg"
+                    if key not in group or (suffix == ".jpg" and group[key][0].suffix.lower() != ".jpg"):
+                        group[key] = (path, album.file_identity(info))
+                    group["date"] = max(group["date"], info.st_mtime_ns)
+        rows = {}
+        version = hashlib.sha256(repr(stamp).encode())
+        for key in sorted(groups, key=lambda key: (-groups[key]["date"], key)):
+            photo = groups[key]
+            identity = (stamp, photo.get("jpeg"), photo.get("raw"))
+            identifier = hmac.new(self.secret, os.fsencode(repr(identity)), hashlib.sha256).hexdigest()[:24]
+            rows[identifier] = photo
+            version.update(f"{identifier}:{photo['date']}\n".encode())
+        return version.hexdigest()[:24], rows
 
-    def media_for(self, medium, identifier):
-        row = self.photos(medium).get(identifier)
+    def photos(self, medium, refresh=False, continuation=""):
+        with self.locks[medium], contextlib.ExitStack() as stack:
+            try:
+                mount, fd = stack.enter_context(album.open_volume(medium))
+                stamp = self.volume_stamp(fd)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                self.media.pop(medium, None)
+                raise VolumeUnavailable() from error
+            cached = self.media.get(medium)
+            if cached and cached.stamp == stamp and not refresh:
+                # A reader paging this snapshot can finish without forcing a rescan.
+                if continuation or time.monotonic() - cached.scanned < 60:
+                    return cached.version, cached.rows
+            version, rows = self.scan(mount, stamp)
+            # A path-based walk must not publish results from a replacement mount.
+            with album.open_volume(medium) as (_, current_fd):
+                if self.volume_stamp(current_fd) != stamp:
+                    raise RuntimeError("存储挂载已改变，请重试")
+            self.media[medium] = PhotoSnapshot(stamp, time.monotonic(), version, rows)
+            return version, rows
+
+    def media_for(self, medium, stamp, identifier):
+        cached = self.media.get(medium)
+        row = cached.rows.get(identifier) if cached and cached.stamp == stamp else None
         if row is None:
             raise FileNotFoundError("找不到这张照片，请刷新相册")
         return row
@@ -136,6 +199,9 @@ class Portal(ThreadingHTTPServer):
         self.camera = camera if camera is not None else Camera()
         self.catalog = Catalog()
         self.requests = threading.BoundedSemaphore(8)
+        self.zip_readers = threading.BoundedSemaphore(4)
+        self.zip_plan_lock = threading.Lock()
+        self.zip_plan_cache = OrderedDict()
         self.auth = threading.Lock()
         self.sessions = {}
         self.attempts = []
@@ -235,11 +301,26 @@ class Request(BaseHTTPRequestHandler):
         if medium not in ("internal", "sd"):
             raise ValueError("未知存储")
         offset = max(0, min(500000, int(query.get("offset", ["0"])[0])))
-        rows = self.server.catalog.photos(medium)
-        items = [{"id": key, "name": (photo.get("raw") or photo["jpeg"])[0].stem,
-                  "raw": "raw" in photo, "date": photo["date"] // 1_000_000}
-                 for key, photo in list(rows.items())[offset:offset+36]]
-        self.result({"photos": items, "more": offset + len(items) < len(rows)})
+        limit = 1 if query.get("limit") == ["1"] else 36
+        prior = query.get("snapshot", [""])[0]
+        try:
+            version, rows = self.server.catalog.photos(medium, query.get("refresh") == ["1"], prior if offset else "")
+        except VolumeUnavailable:
+            return self.result({"error": "存储未就绪，请检查后重试", "unavailable": True}, 503)
+        if not offset and prior == version:
+            return self.result({"snapshot": version, "unchanged": True})
+        reset = bool(offset and prior and prior != version)
+        if reset:
+            offset = 0
+        items = []
+        for key, photo in islice(rows.items(), offset, offset + limit):
+            purposes = ["thumb", "preview", "full", "original"]
+            if "raw" in photo:
+                purposes.append("raw")
+            items.append({"id": key, "name": (photo.get("raw") or photo["jpeg"])[0].stem,
+                          "raw": "raw" in photo, "date": photo["date"] // 1_000_000,
+                          "urls": {purpose: f"/api/photo/{medium}/{key}/{purpose}" for purpose in purposes}})
+        self.result({"snapshot": version, "photos": items, "reset": reset, "more": offset + len(items) < len(rows)})
 
     def stream_photo(self, stream, mime, length, filename=None):
         self.send_response(200)
@@ -275,15 +356,51 @@ class Request(BaseHTTPRequestHandler):
         finally:
             self.server.catalog.full_decode.release()
 
+    @staticmethod
+    def preview_jpeg(stream, limit):
+        from PIL import Image, ImageOps
+        with Image.open(stream) as image:
+            image.draft("RGB", (limit, limit))
+            image.thumbnail((limit, limit))
+            output = io.BytesIO()
+            ImageOps.exif_transpose(image).convert("RGB").save(output, "JPEG", quality=82)
+        return output.getvalue()
+
+    @staticmethod
+    def thumbnail_version(source):
+        info = os.fstat(source.fileno())
+        return album.file_identity(info), info.st_mtime_ns, info.st_ctime_ns
+
+    def thumbnail(self, stamp, identifier, path, identity, raw):
+        catalog = self.server.catalog
+        with album.open_selected(path, identity) as source:
+            version = self.thumbnail_version(source)
+            if version[0] != identity:
+                raise FileNotFoundError("找不到这张照片，请刷新相册")
+            key = stamp, identifier, version
+            content = catalog.thumbnails.get(key)
+            if content is not None:
+                catalog.thumbnails.move_to_end(key)
+                return content
+            preview = album.raw_preview(path, identity) if raw else contextlib.nullcontext(source)
+            with preview as stream:
+                content = self.preview_jpeg(stream, 320)
+            if self.thumbnail_version(source) != version:
+                raise FileNotFoundError("找不到这张照片，请刷新相册")
+            catalog.remember_thumbnail(key, content)
+            return content
+
     def photo(self, medium, identifier, purpose):
-        row = self.server.catalog.media_for(medium, identifier)
-        if purpose == "raw":
-            if "raw" not in row:
-                raise FileNotFoundError("这张照片没有 IIQ")
-            path, identity = row["raw"]
-        else:
-            path, identity = row.get("jpeg") or row["raw"]
-        with album.open_volume(medium):
+        with album.open_volume(medium) as (_, fd):
+            catalog = self.server.catalog
+            stamp = catalog.volume_stamp(fd)
+            row = catalog.media_for(medium, stamp, identifier)
+            if purpose == "raw":
+                if "raw" not in row:
+                    raise FileNotFoundError("这张照片没有 IIQ")
+                path, identity = row["raw"]
+            else:
+                path, identity = row.get("jpeg") or row["raw"]
             if purpose == "raw" or (purpose in ("full", "original") and "jpeg" in row):
                 with album.open_selected(path, identity) as source:
                     self.stream_photo(source, "application/octet-stream" if purpose == "raw" else "image/jpeg",
@@ -291,20 +408,42 @@ class Request(BaseHTTPRequestHandler):
                 return
             if purpose in ("full", "original"):
                 return self.full_raw(path, identity, purpose == "original")
-            if not self.server.catalog.decode.acquire(timeout=4):
+            if not catalog.decode.acquire(timeout=4):
                 raise RuntimeError("正在生成其他预览，请稍后重试")
             try:
-                from PIL import Image, ImageOps
-                limit = 320 if purpose == "thumb" else 1440
-                source = album.raw_preview(path, identity) if "jpeg" not in row else album.open_selected(path, identity)
-                with source as stream, Image.open(stream) as image:
-                    image.draft("RGB", (limit, limit))
-                    image.thumbnail((limit, limit))
-                    output = io.BytesIO()
-                    ImageOps.exif_transpose(image).convert("RGB").save(output, "JPEG", quality=82)
-                self.body(output.getbuffer(), "image/jpeg")
+                if purpose == "thumb":
+                    content = self.thumbnail(stamp, identifier, path, identity, "jpeg" not in row)
+                else:
+                    source = album.open_selected(path, identity) if "jpeg" in row else album.raw_preview(path, identity)
+                    with source as stream:
+                        content = self.preview_jpeg(stream, 1440)
             finally:
-                self.server.catalog.decode.release()
+                catalog.decode.release()
+            self.body(content, "image/jpeg")
+
+    def do_HEAD(self):
+        if not self.local():
+            return self.send_error(403)
+        path = urlsplit(self.path).path
+        match = re.fullmatch(r"/([a-z0-9]{6})/photos\.zip", path)
+        if not match:
+            return self.send_error(404)
+        try:
+            return self.share_route(match[1], "/photos.zip")
+        except (ValueError, OSError, RuntimeError):
+            return self.send_error(503, "Download unavailable")
+
+    def share_route(self, token, action):
+        selection = album.share_session(token)
+        if not selection:
+            return self.send_error(404)
+        if action == "/download.js":
+            return self.static("download.js", "text/javascript; charset=utf-8")
+        ssid, files = selection
+        entries = album.transfer_entries(files)
+        if action == "/photos.zip":
+            return album.share_download(self, entries, files, token)
+        return album.share_page(self, token, entries, ssid, files)
 
     def do_GET(self):
         if not self.local():
@@ -318,16 +457,8 @@ class Request(BaseHTTPRequestHandler):
                 return self.static("portal.css", "text/css; charset=utf-8")
             if path == "/portal.js":
                 return self.static("portal.js", "text/javascript; charset=utf-8")
-            if share := re.fullmatch(r"/([a-z0-9]{6})(/photos\.zip|/)?", path):
-                token, action = share.groups()
-                selection = album.share_session(token)
-                if not selection:
-                    return self.send_error(404)
-                ssid, files = selection
-                entries = album.transfer_entries(files)
-                if action == "/photos.zip":
-                    return album.share_download(self, entries, files)
-                return album.share_page(self, token, entries, ssid, files)
+            if share := re.fullmatch(r"/([a-z0-9]{6})(/photos\.zip|/download\.js|/)?", path):
+                return self.share_route(*share.groups())
             if not self.authorized():
                 return self.result({"error": "请先在机身上查看控制验证码"}, 401)
             if path == "/api/state":
@@ -343,7 +474,7 @@ class Request(BaseHTTPRequestHandler):
             self.send_error(404)
         except ValueError:
             self.result({"error": "请求格式无效"}, 400)
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, subprocess.SubprocessError):
             self.result({"error": "相机或存储暂不可用，请重试"}, 503)
 
     def do_POST(self):
@@ -361,10 +492,18 @@ class Request(BaseHTTPRequestHandler):
                 if not isinstance(pin, str):
                     raise ValueError()
                 token = self.server.pair(pin)
-                return self.result({"ok": True}, Set_Cookie=f"digiback={token}; Path=/; HttpOnly; SameSite=Strict")
+                result = {"ok": True}
+                # Watermark the board before returning the newly authorized session.
+                with contextlib.suppress(OSError, RuntimeError, ValueError):
+                    capture = self.server.camera.call({"action": "state"}).get("capture")
+                    if isinstance(capture, dict) and all(isinstance(capture.get(key), str) for key in ("epoch", "revision")):
+                        result["capture_cursor"] = {key: capture[key] for key in ("epoch", "revision")}
+                return self.result(result, Set_Cookie=f"digiback={token}; Path=/; HttpOnly; SameSite=Strict")
             if not self.authorized():
                 return self.result({"error": "控制授权已失效，请重新连接"}, 401)
             if self.path == "/api/control" and data.get("action") in ("iso", "wb", "mode", "arm", "single"):
+                if data.get("action") == "mode" and data.get("value") == "off" and data.get("confirmed") is not True:
+                    return self.result({"error": "请确认关闭后背供电"}, 400)
                 result = self.server.camera.call(data)
                 return self.result(result, 409 if result.get("error") else 200)
             self.send_error(404)

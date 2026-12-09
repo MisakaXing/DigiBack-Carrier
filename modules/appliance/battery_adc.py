@@ -13,10 +13,16 @@ from pathlib import Path
 TERMINATION_STEP_MA = 40
 TERMINATION_CODE = 2  # 80 mA.
 ADC_SAMPLE_MASK = 0x30
+ADC_AVG = 0x08
+ADC_AVERAGING_MASK = ADC_AVG | 0x04  # Include the transient ADC_AVG_INIT bit.
 CHARGER_INPUT_MASK = 0x07  # REG1B reports VAC2, VAC1 and VBUS presence.
+UNPLUGGED_DISCHARGE_THRESHOLD_MA = -150
 CHARGE_PROFILE = Path("/etc/phaseone/bq25792-charge.json")
 VOLTAGE_CALIBRATION = Path("/etc/phaseone/battery-voltage-calibration.json")
 SOC_STATE = Path("/run/phaseone-battery-soc.json")
+ADC_STATE = Path("/run/phaseone-battery-adc.json")
+DISCHARGE_TIME_CONSTANT = 8  # Seconds.
+MAX_DISCHARGE_GAP = 15
 CAPACITY_MAH = 2400  # Two 3S 1200 mAh packs on the shared battery bus.
 MAX_INTEGRATION_GAP = 10  # Never extrapolate a sample across suspend or a stalled poll.
 VREG_STEP_MV = 10
@@ -24,9 +30,12 @@ VREG_MASK = 0x07ff
 
 
 def transfer(*parts):
-    data = subprocess.check_output(["i2ctransfer", "-y", "5", *parts],
-                                   text=True, timeout=2, stderr=subprocess.PIPE)
-    return bytes(int(x, 16) for x in data.split())
+    try:
+        data = subprocess.check_output(["i2ctransfer", "-y", "5", *parts],
+                                       text=True, timeout=2, stderr=subprocess.PIPE)
+        return bytes(int(x, 16) for x in data.split())
+    except ValueError as error:
+        raise RuntimeError("I2C 寄存器输出无效") from error
 
 
 def read_charger(reg, count):
@@ -70,6 +79,75 @@ def configure_adc_resolution():
     return control
 
 
+def _load_adc_state():
+    try:
+        state = json.loads(ADC_STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _save_adc_state(state):
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=ADC_STATE.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                json.dump(state, stream)
+                stream.flush()
+                os.replace(temporary, ADC_STATE)
+            finally:
+                temporary.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
+def _configure_adc_averaging(present, state):
+    if present and "discharge" in state:
+        del state["discharge"]
+        _save_adc_state(state)
+
+    control = configure_adc_resolution()
+    saved = state.get("averaging")
+    if type(saved) is not int or saved not in (0, ADC_AVG):
+        saved = None
+    requested = control & ~ADC_AVERAGING_MASK
+    if present:
+        requested = control if saved is None else requested | saved
+    changed = requested != control
+    if not present and saved is None:
+        # Record even an off preference, so a later charger reset cannot replace it.
+        state["averaging"] = control & ADC_AVG
+        if not _save_adc_state(state) and changed:
+            raise RuntimeError("无法保存 ADC 平均配置")
+    if changed:
+        transfer("w2@0x6b", "0x2e", hex(requested))
+        control = read(0x2e)
+        if control & ADC_AVERAGING_MASK != requested & ADC_AVERAGING_MASK:
+            raise RuntimeError("ADC 平均配置读回失败")
+    if present and saved is not None:
+        del state["averaging"]
+        _save_adc_state(state)
+    return control, not present and changed
+
+
+def _smooth_discharge(raw, state):
+    now = time.monotonic()
+    power = raw
+    try:
+        previous_time, previous_power = state["discharge"]
+        elapsed = now - previous_time
+        if (0 <= elapsed <= MAX_DISCHARGE_GAP and 0 < previous_power < math.inf
+                and abs(raw - previous_power) * 5 <= previous_power):
+            alpha = -math.expm1(-elapsed / DISCHARGE_TIME_CONSTANT)
+            power = previous_power + alpha * (raw - previous_power)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        pass
+    state["discharge"] = [now, power]
+    _save_adc_state(state)
+    return round(power)
+
+
 def apply_charge_voltage():
     try:
         profile = json.loads(CHARGE_PROFILE.read_text())
@@ -109,8 +187,9 @@ def maintain_charger_configuration():
 def configure():
     check_chip()
     enable_discharge_measurement()
-    adc_sample = (configure_adc_resolution() & ADC_SAMPLE_MASK) >> 4
     target = maintain_charger_configuration()
+    control, _ = _configure_adc_averaging(bool(read(0x1b) & CHARGER_INPUT_MASK), _load_adc_state())
+    adc_sample = (control & ADC_SAMPLE_MASK) >> 4
     result = {"discharge_measurement": True, "adc_sample": adc_sample,
               "termination_milliamps": TERMINATION_CODE * TERMINATION_STEP_MA,
               "termination_enabled": bool(read(0x0f) & 0x02)}
@@ -119,11 +198,12 @@ def configure():
     return result
 
 
-def battery_voltage(*, fresh=False):
-    control = configure_adc_resolution()
+def battery_voltage(*, fresh=False, control=None):
+    if control is None:
+        control = configure_adc_resolution()
     if fresh or not control & 0x80:
-        # Calibration uses a single sample, independent of any running average.
-        acquisition = control & ~0x0c if fresh else control
+        # A fresh one-shot sample is independent of any running average.
+        acquisition = control & ~ADC_AVERAGING_MASK if fresh else control
         request = acquisition | 0xc0
         completed = False
         try:
@@ -195,36 +275,56 @@ def calibrate_voltage(reference):
 
 
 def battery_measurements(present, *, fresh=False):
+    state = _load_adc_state()
     current_available = True
+    try:
+        control, averaging_cleared = _configure_adc_averaging(present, state)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        current_available = False
+        control, averaging_cleared = configure_adc_resolution(), False
     try:
         enable_discharge_measurement()
     except (OSError, RuntimeError, subprocess.SubprocessError):
-        current_available = present
+        current_available = current_available and present
     disabled = read(0x2f)
     if disabled & 0x50:  # Restore both VBAT and IBAT after a charger reset.
-        transfer("w2@0x6b", "0x2f", hex(disabled & ~0x50))
-        disabled = read(0x2f)
+        try:
+            transfer("w2@0x6b", "0x2f", hex(disabled & ~0x50))
+            disabled = read(0x2f)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            if disabled & 0x10:
+                raise
+            current_available = False
     if disabled & 0x10:
         raise RuntimeError("电池电压 ADC 通道未开启")
-    raw = battery_voltage(fresh=True) if fresh else battery_voltage()
+    raw = battery_voltage(fresh=fresh or averaging_cleared, control=control)
     factor = load_voltage_calibration()
     mv = round(raw * factor)
     if not fresh and estimate(mv) == 0:
-        raw = battery_voltage(fresh=True)
+        raw = battery_voltage(fresh=True, control=control)
         mv = round(raw * factor)
     result = {"millivolts": mv, "adc_millivolts": raw,
               "voltage_calibration_factor": factor, "estimate": estimate(mv)}
+    if not current_available or disabled & 0x40:
+        return result
     try:
-        if current_available and not disabled & 0x40:
-            ma = read(0x33, 2, signed=True)
-            if -8000 <= ma <= 8000:
-                result["battery_milliamps"] = ma
-                if present:
-                    result["charge_milliamps"] = max(0, ma)
-                    result["charge_milliwatts"] = round(mv * max(0, ma) / 1000)
-                result["discharge_milliwatts"] = round(mv * max(0, -ma) / 1000)
-    except (OSError, subprocess.SubprocessError):
-        pass
+        ma = read(0x33, 2, signed=True)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return result
+    if not present and ma > UNPLUGGED_DISCHARGE_THRESHOLD_MA:
+        # The R414's measured discharge cluster starts at -150 mA on battery.
+        result["adc_milliamps"] = ma
+        return result
+    if -8000 <= ma <= 8000:
+        result["battery_milliamps"] = ma
+        if present:
+            result["charge_milliamps"] = max(0, ma)
+            result["charge_milliwatts"] = round(mv * max(0, ma) / 1000)
+        discharge = round(mv * max(0, -ma) / 1000)
+        if not present:
+            result["raw_discharge_milliwatts"] = discharge
+            discharge = _smooth_discharge(discharge, state)
+        result["discharge_milliwatts"] = discharge
     return result
 
 
@@ -305,7 +405,7 @@ def protocol_reading():
     for address in ("0x22", "0x23"):
         try:
             flags, = transfer("w1@" + address, "0x09", "r1")
-        except (OSError, subprocess.SubprocessError) as error:
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             attempts.append({"address": address, "error": str(error)})
             continue
         labels = [label for bit, label in ((4, "USB PD EPR"), (3, "USB PD"), (2, "QC 3.0"),

@@ -374,9 +374,7 @@ class BoardSelfTest final : public TouchSettings::CardDialog {
         }
         showStage(Results,"自检完成",QString("%1 项通过 · %2 项异常 · %3 项跳过").arg(passed).arg(failed).arg(skipped),
                   failed?TouchSettings::StatusMark::Failure:TouchSettings::StatusMark::Success);
-        auto *list=new QScrollArea;
-        list->setWidgetResizable(true);list->setFrameShape(QFrame::NoFrame);
-        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);list->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        auto *list=new SettingsScroll(nullptr,SettingsScroll::Input::Native);
         QScroller::grabGesture(list->viewport(),QScroller::TouchGesture);
         auto *rows=new QWidget;auto *layout=new QVBoxLayout(rows);layout->setContentsMargins(0,0,0,0);
         for(const auto &item:results){

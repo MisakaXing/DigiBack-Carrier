@@ -111,6 +111,7 @@ private:
     void ready(const QJsonObject &data){
         if(!operation||download)return;
         auto *dialog=new TouchSettings::CardDialog(owner,"发送到智能设备",1320);
+        dialog->setProperty("albumDialog",true);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setWindowModality(Qt::ApplicationModal);
         download=dialog;
@@ -158,6 +159,7 @@ private:
             operation->finish(ok,result["error"].toString(ok?(action=="delete"?"照片已删除":"操作完成"):"照片操作未能完成"));
         else if(!ok){
             auto *message=new TouchSettings::OperationDialog(owner,"共享已中断",{}, {},{},false);
+            message->setProperty("albumDialog",true);
             message->finish(false,result["error"].toString("传输服务意外退出"));
             message->open();
         }
@@ -176,6 +178,7 @@ private:
                 process.write(QJsonDocument(data).toJson(QJsonDocument::Compact));
                 process.closeWriteChannel();
             },deleting,deleting);
+        operation->setProperty("albumDialog",true);
         operation->open();
     }
 public:
@@ -195,6 +198,7 @@ public:
     void addFtp(std::function<void()> onSaved={}){
         using namespace TouchSettings;
         CardDialog dialog(owner,"添加 FTP 服务器",1200);
+        dialog.setProperty("albumDialog",true);
         auto *name=new QLineEdit;
         auto *host=new QLineEdit;
         auto *port=new QLineEdit("21");
@@ -259,6 +263,7 @@ public:
     void chooseFtp(QJsonObject data){
         using namespace TouchSettings;
         auto *loading=new OperationDialog(owner,"FTP 服务器",{}, {},{},false);
+        loading->setProperty("albumDialog",true);
         loading->loading("正在读取 FTP 服务器…");
         loading->open();
         request(loading,"ftp-list",{},[this,loading,data](QJsonObject result)mutable{
@@ -268,10 +273,12 @@ public:
             if(servers.isEmpty()){
                 auto *message=new OperationDialog(owner,"FTP 服务器","请先添加一个 FTP 服务器。","添加服务器",
                     [this,data](OperationDialog *dialog){dialog->accept();addFtp([this,data]{chooseFtp(data);});},false);
+                message->setProperty("albumDialog",true);
                 message->open();
                 return;
             }
             CardDialog picker(owner,"选择 FTP 服务器",850);
+            picker.setProperty("albumDialog",true);
             auto *server=new QComboBox(&picker);server->hide();
             for(const auto &entry:servers){
                 const auto item=entry.toObject();
@@ -301,6 +308,7 @@ public:
         filesChanged=std::move(onMove);
         using namespace TouchSettings;
         CardDialog dialog(owner,QString("共享 %1 张照片").arg(selection.size()),820);
+        dialog.setProperty("albumDialog",true);
         const bool hasRaw=std::any_of(selection.begin(),selection.end(),[](const QJsonValue &item){
             return !item.toObject()["raw"].toString().isEmpty();
         });
@@ -323,7 +331,7 @@ public:
         if(dialog.exec()!=QDialog::Accepted)return;
         QJsonObject data{{"selected",selection},{"medium",medium},{"raw",raw->isChecked()}};
         if(route=="smart"){
-            launch(route,"发送到智能设备","开启热点","开启本机热点后，可由智能设备扫描二维码下载照片。",data);
+            launch(route,"发送到智能设备","开启热点","若 Wi-Fi 已开启，将断开 Wi-Fi 并开启本机热点。其他设备可扫码下载所选照片。",data);
         }else if(route=="move"){
             launch(route,"移动照片","移动",medium=="internal"?
                 "将整张照片连同已有的 RAW 和 JPEG 移动到 SD 卡。":
