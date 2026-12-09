@@ -152,7 +152,7 @@ class Policy(unittest.TestCase):
             regs={0x48:0x08,0x0a:0x80,0x01:1268}
             def write(_,addr,hi,lo): regs[int(addr,16)]=256*int(hi,16)+int(lo,16)
             with patch.object(adc,"CHIP_ID",chip), patch.object(adc,"DEVICE_POWER_CONFIG",cfg), \
-                 patch.object(adc,"CHARGE_PROFILE",folder/"legacy-charge"), \
+                 patch.object(adc,"SOC_STATE", folder/"soc-cache"), patch.object(adc,"CHARGE_PROFILE",folder/"legacy-charge"), \
                  patch.object(adc,"VOLTAGE_CALIBRATION",folder/"legacy-cal"), \
                  patch.object(adc,"read",side_effect=lambda reg,*_:regs[reg]), \
                  patch.object(adc,"transfer",side_effect=write) as wr:
