@@ -1321,6 +1321,42 @@ check(image.save(photoStem+".jpg"),"write album JPEG fixture");
 QFile pairedRaw(photoStem+".IIQ");
 check(pairedRaw.open(QIODevice::WriteOnly),"write paired IIQ fixture");pairedRaw.close();
 TouchShellControls c{};
+const bool updateUiTest=app.arguments().contains("--update-ui");
+if(updateUiTest){
+    const bool light=app.arguments().contains("--light");prefs.setValue("lightTheme",light);prefs.sync();
+    c.rollbackHostEntry=photos.filePath("rollback.py");c.updateVerifyHelper=photos.filePath("verify.py");c.updateSystemdRunner=photos.filePath("fake-systemd");
+    const auto file=[](const QString &path,const QByteArray &data,bool executable=false){
+        QFile f(path);check(f.open(QIODevice::WriteOnly)&&f.write(data)==data.size(),"write isolated update helper");f.close();
+        if(executable)check(f.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner),"mark fake systemd executable");
+    };
+    file(c.rollbackHostEntry,R"PY(import sys,json
+from pathlib import Path
+p=Path(__file__).parent
+old="2026.12.09-37"
+new="2026.12.09-38"
+used=(p/"used").exists()
+if sys.argv[1:] == ["rollback-info"]:
+    if (p/"invalid").exists(): print("invalid");sys.exit(3)
+    print(json.dumps({"active":old if used else new,"previous":None if used else old}))
+elif sys.argv[1:] == ["apply-rollback",new,old] and not used and not (p/"stale").exists():
+    (p/"used").touch()
+else:
+    print("回滚槽已变化",file=sys.stderr);sys.exit(7)
+)PY");
+    file(c.updateVerifyHelper,R"PY(import sys,json
+from pathlib import Path
+p=Path(__file__).parent
+assert sys.argv[1:]==['verify-sd','/sd/release.bin']
+print(json.dumps(dict(release='2026.12.10-39',sha256='a'*64,active=False,files=12,built_at='2026-12-09T08:00:00Z')))
+)PY");
+    file(c.updateSystemdRunner,R"PY(#!/usr/bin/python3
+import sys
+from pathlib import Path
+p=Path(__file__).parent
+assert sys.argv[-3:]==['apply-sd','/sd/release.bin','a'*64]
+(p/'applied').touch()
+)PY",true);
+}
 int tapSoundEvents=0,wakeSoundEvents=0;
 c.sound=[&](const QString &event){
     if(event==SoundFeedback::Tap)++tapSoundEvents;
@@ -1759,6 +1795,7 @@ if(thermalProtectionTest){
     setCpuTemperature(79000);
 }
 root=createTouchShell(c);root->resize(1920,1080);
+if(updateUiTest&&app.arguments().contains("--compact"))root->resize(1280,720);
 if(batteryProtectionTest.isEmpty())root->show();
  wait(100);check(root->cursor().shape()==Qt::BlankCursor,"cursor hidden");
   if(albumOnly||albumTouch||gpuSweep){
@@ -1766,6 +1803,46 @@ if(batteryProtectionTest.isEmpty())root->show();
      delete root;
      return 0;
  }
+if(updateUiTest){
+    const QString prefix=QString("update-%1-%2-").arg(root->property("lightTheme").toBool()?"light":"dark").arg(root->width());
+    auto shot=[&](QWidget *w,QString token){wait(150);check(w->grab().save(snapshotPath(prefix+token+".png")),"save update UI frame");};
+    auto btn=[](QWidget *w,QString text)->QAbstractButton*{
+        if(w)for(auto *b:w->findChildren<QAbstractButton*>())if(b->isVisible()&&(b->text()==text||b->accessibleName()==text))return b;
+        return nullptr;
+    };
+    auto click=[&](QWidget *w,QString t){auto *b=btn(w,t);if(!b)throw std::runtime_error(("missing button "+t).toStdString());b->click();};
+    auto marker=[&](QString n){QFile f(photos.filePath(n));check(f.open(QIODevice::WriteOnly),"mock state marker");};
+    for(auto *sc:root->findChildren<QShortcut*>())if(sc->key()==QKeySequence("Ctrl+Down"))QMetaObject::invokeMethod(sc,"activated");
+    checkEventually([&]{return root->property("currentPage")=="settings";},"open settings");wait(380);
+    click(root,"系统");wait(200);click(root,"软件更新     ›");
+    auto *active=root->findChild<QLabel*>("updateActiveVersion"),*previous=root->findChild<QLabel*>("rollbackStatus");
+    auto *rollback=root->findChild<QPushButton*>("rollbackAction"),*scan=root->findChild<QPushButton*>("updateScan");
+    auto *list=root->findChild<QListWidget*>("updatePackageList");
+    check(active&&previous&&rollback&&scan&&list,"find real update page controls");
+    checkEventually([&]{return active->text().contains("09-38")&&previous->text().contains("09-37")&&scan->isEnabled();},"host-state and SD ready");
+    shot(root,"home");rollback->click();wait(180);auto *dlg=QApplication::activeModalWidget();check(dlg,"rollback review sheet opened");
+    shot(dlg,"rollback");click(dlg,"取消");wait(80);check(!QFile::exists(photos.filePath("used")),"cancel preserves slot");
+    scan->click();checkEventually([&]{return list->count()==2;},"scan lists two packages");shot(root,"packages");
+    check(!QFile::exists(photos.filePath("applied")),"scan cannot install");
+    list->itemClicked(list->item(0));checkEventually([&]{auto *b=btn(QApplication::activeModalWidget(),"安装更新");return b&&b->isEnabled();},"verifies package before enabling install");
+    dlg=QApplication::activeModalWidget();shot(dlg,"install");click(dlg,"取消");wait(100);check(!QFile::exists(photos.filePath("applied")),"review and cancel cannot apply update");
+    list->itemClicked(list->item(0));checkEventually([&]{auto *b=btn(QApplication::activeModalWidget(),"安装更新");return b&&b->isEnabled();},"verify package again");
+    click(QApplication::activeModalWidget(),"安装更新");checkEventually([&]{return QFile::exists(photos.filePath("applied"));},"explicit install uses original digest in protected command");
+    checkEventually([&]{return btn(QApplication::activeModalWidget(),"关闭")!=nullptr;},"successful fake apply dismissible");click(QApplication::activeModalWidget(),"关闭");wait(100);
+    rollback->click();dlg=QApplication::activeModalWidget();marker("stale");click(dlg,"确认回滚");
+    checkEventually([&]{return btn(dlg,"完成")!=nullptr;},"stale rollback reports failure");
+    check(!QFile::exists(photos.filePath("used")),"stale rollback cannot consume helper slot");click(dlg,"完成");wait(100);QFile::remove(photos.filePath("stale"));
+    checkEventually([&]{return rollback->isEnabled();},"rollback status refreshed");
+    rollback->click();click(QApplication::activeModalWidget(),"确认回滚");
+    checkEventually([&]{return previous->text().contains("无回滚包可用")&&!rollback->isVisible()&&active->text().contains("09-37");},"successful rollback consumes slot and updates current version");
+    checkEventually([&]{return btn(QApplication::activeModalWidget(),"完成")!=nullptr;},"successful rollback dismissible");click(QApplication::activeModalWidget(),"完成");marker("sd-absent");
+    checkEventually([&]{return list->count()==0&&!scan->isEnabled();},"media removal clears scan list");shot(root,"empty");
+    click(root,"‹ 返回系统");wait(180);click(root,"软件更新     ›");checkEventually([&]{return previous->text().contains("无回滚包可用")&&!rollback->isVisible();},"empty persists on revisit");
+    marker("invalid");click(root,"‹ 返回系统");wait(180);click(root,"软件更新     ›");
+    auto *retry=root->findChild<QPushButton*>("rollbackRetry");checkEventually([&]{return retry&&retry->isVisible()&&!rollback->isVisible();},"invalid info not mistaken for empty");
+    QFile::remove(photos.filePath("invalid"));retry->click();checkEventually([&]{return previous->text().contains("无回滚包可用")&&!retry->isVisible();},"manual retry recovers");
+    delete root;return 0;
+}
 #include "diagnostic_motion_scenario.inc"
 if(batteryRuntimeTest){
     QPushButton *capsule=nullptr;
@@ -3000,7 +3077,7 @@ check(delayedStatus.open(QIODevice::WriteOnly),"enable storage polling delay");d
 checkEventually([&]{return QFileInfo::exists(photos.path()+"/update-status-in-progress");},
                 "storage status poll is running");
 wait(300);
-auto *scanUpdates=settingButton("读取 SD 卡更新包");
+auto *scanUpdates=settings->findChild<QPushButton*>("updateScan");check(scanUpdates,"find SD package scan");
 check(scanUpdates->isEnabled(),"background storage status does not disable scanning");
 scanUpdates->click();
 check(!scanUpdates->isEnabled()&&hasSettingsText("正在读取 SD 卡"),"scan waits for the pending storage status");
