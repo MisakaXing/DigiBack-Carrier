@@ -107,26 +107,50 @@ class RollbackSheet final:public TouchSettings::CardDialog{
     bool busy=false,complete=false;
 public:
     RollbackSheet(QWidget *parent,const QString &from,const QString &to,std::function<void(RollbackSheet*)> apply)
-      :CardDialog(parent,"回滚软件",980){
+      :CardDialog(parent,"回滚软件",parent&&parent->width()<=1400?960:1180){
+        const bool compact=parent&&parent->width()<=1400;
         setObjectName("rollbackSheet");setProperty("albumDialog",true);setAttribute(Qt::WA_DeleteOnClose);
-        findChild<QLabel*>("cardHeading")->setAlignment(Qt::AlignCenter);
-        glyph=new UpdateUI::Glyph(UpdateUI::Undo,true);body->insertWidget(0,glyph,0,Qt::AlignHCenter);
-        mark=new TouchSettings::StatusMark(this,72);body->insertWidget(0,mark,0,Qt::AlignHCenter);
-        auto *box=new QFrame;box->setObjectName("updateCardBase");summary=box;
-        auto *pair=new QHBoxLayout(box);pair->setContentsMargins(22,14,22,14);
-        const auto version=[pair](QString label,QString id){
-            auto *col=new QVBoxLayout;col->addWidget(UpdateUI::label(label,"updateNote"));col->addWidget(UpdateUI::label(id,"updateTarget"));pair->addLayout(col,1);
+        setProperty("rollbackCompact",compact);
+        body->setContentsMargins(compact?32:44,compact?26:38,compact?32:44,compact?30:42);
+        body->setSpacing(compact?16:22);
+        auto *heading=findChild<QLabel*>("cardHeading");body->removeWidget(heading);
+        heading->setObjectName("rollbackHeading");
+        auto *header=new QHBoxLayout;header->setSpacing(22);
+        glyph=new UpdateUI::Glyph(UpdateUI::Undo,false,compact?62:75);header->addWidget(glyph);
+        mark=new TouchSettings::StatusMark(this,compact?62:75);header->addWidget(mark);
+        header->addWidget(heading,1);body->addLayout(header);
+        auto *box=new QWidget;summary=box;
+        auto *pair=new QHBoxLayout(box);pair->setContentsMargins(0,0,0,0);pair->setSpacing(15);
+        const auto version=[pair,compact](QString label,QString id,bool target){
+            auto *card=new QFrame;card->setObjectName(target?"rollbackTargetCard":"rollbackCurrentCard");
+            auto *col=new QVBoxLayout(card);col->setContentsMargins(compact?20:24,compact?16:20,compact?20:24,compact?16:20);col->setSpacing(6);
+            col->addWidget(UpdateUI::label(label,target?"rollbackTargetCaption":"rollbackCaption"));
+            col->addWidget(UpdateUI::label(id,target?"rollbackToVersion":"rollbackFromVersion"));
+            pair->addWidget(card,1);
         };
-        version("当前",from);pair->addWidget(new QLabel("›"));version("回滚到",to);body->addWidget(box);
+        version("当前版本",from,false);
+        auto *arrow=new QLabel(QStringLiteral("→"));arrow->setObjectName("rollbackArrow");arrow->setAlignment(Qt::AlignCenter);arrow->setFixedWidth(46);pair->addWidget(arrow);
+        version("回滚到",to,true);body->addWidget(box);
         message=UpdateUI::label("照片和设置将保留。","updateSheetBody");body->addWidget(message);
-        warning=UpdateUI::label("成功后，这份回滚包将不可再用。","updateWarning");body->addWidget(warning);
-        auto *actions=new QHBoxLayout;cancel=new TouchAction("取消");go=new TouchAction("确认回滚");
-        for(auto *b:{cancel,go}){TouchSettings::sizeAction(b);b->setAutoDefault(false);actions->addWidget(b,1);}
-        cancel->setProperty("dialogCancel",true);cancel->setFocus();go->setObjectName("confirmRollback");go->setProperty("dialogPrimary",true);
-        body->addSpacing(14);body->addLayout(actions);
+        warning=UpdateUI::label("回滚成功后，这份回滚包将不可再用。","rollbackWarning");body->addWidget(warning);
+        auto *copy=new QVBoxLayout;copy->setSpacing(5);
+        body->removeWidget(message);body->removeWidget(warning);
+        for(auto *line:{message,warning}){line->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Maximum);copy->addWidget(line);}
+        body->addLayout(copy);
+        auto *actions=new QHBoxLayout;actions->setSpacing(20);cancel=new TouchAction("取消");go=new TouchAction("确认回滚");
+        for(auto *b:{cancel,go}){TouchSettings::sizeAction(b,compact?94:110);b->setAutoDefault(false);actions->addWidget(b,1);}
+        cancel->setObjectName("cancelRollback");cancel->setProperty("dialogCancel",true);cancel->setFocus();go->setObjectName("confirmRollback");go->setProperty("dialogPrimary",true);
+        body->addSpacing(compact?5:8);body->addLayout(actions);
         connect(cancel,&QPushButton::clicked,this,&QDialog::reject);connect(go,&QPushButton::clicked,this,[this,apply]{
             if(complete){accept();return;}if(!busy)apply(this);
         });
+    }
+    QSize sizeHint()const override{
+        auto hint=CardDialog::sizeHint();
+        const int cap=parentWidget()?qMax(280,parentWidget()->height()-44):1036;
+        const int height=body->heightForWidth(hint.width()-2);
+        if(height>0)hint.setHeight(qMin(height+4,cap));
+        return hint;
     }
     void defer(){glyph->hide();mark->setState(TouchSettings::StatusMark::Failure);
         message->setText("当前暂不便回滚。请结束拍摄、保存或 USB 共享，或稍候再点确认。");

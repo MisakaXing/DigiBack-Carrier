@@ -1833,6 +1833,25 @@ if(updateUiTest){
     check(active&&previous&&rollback&&scan&&list,"find real update page controls");
     checkEventually([&]{return active->text().contains("09-38")&&previous->text().contains("09-37")&&scan->isEnabled();},"host-state and SD ready");
     shot(root,"home");hits(scan);hits(rollback);touchTap(rollback,rollback->rect().center());wait(180);auto *dlg=QApplication::activeModalWidget();check(dlg,"rollback review sheet opened");
+    const bool narrow=root->width()<=1400;
+    auto verifyText=[&](const char *id,int px){
+        auto *label=dlg->findChild<QLabel*>(id);
+        if(!label||label->font().pixelSize()!=px)throw std::runtime_error(
+            QString("rollback style [%1] font %2, expected %3").arg(id).arg(label?label->font().pixelSize():-999).arg(px).toStdString());
+        check(label->isVisible()&&label->height()>=label->fontMetrics().height(),"rollback text fits");
+    };
+    verifyText("rollbackHeading",narrow?42:48);
+    verifyText("rollbackFromVersion",narrow?38:46);verifyText("rollbackToVersion",narrow?38:46);
+    verifyText("updateSheetBody",narrow?29:32);verifyText("rollbackWarning",narrow?29:32);
+    check(dlg->width()==(narrow?960:1180)&&dlg->height()<=(narrow?570:690),"rollback review fits and uses intended width");
+    {
+        auto whole=root->grab();const auto sheet=dlg->grab();QPainter painter(&whole);
+        painter.fillRect(root->rect(),QColor(8,12,20,114));
+        const QPoint at((root->width()-dlg->width())/2,(root->height()-dlg->height())/2);
+        QPainterPath shape;shape.addRoundedRect(QRectF(QRect(at,dlg->size())),32,32);
+        painter.setRenderHint(QPainter::Antialiasing);painter.setClipPath(shape);painter.drawPixmap(at,sheet);painter.end();
+        check(whole.save(snapshotPath(prefix+"rollback-in-context.png")),"save full-size rollback review context");
+    }
     shot(dlg,"rollback");hits(btn(dlg,"取消"));hits(btn(dlg,"确认回滚"));click(dlg,"取消");wait(80);check(!QFile::exists(photos.filePath("used")),"cancel preserves slot");
     marker("empty-update-card");scan->click();
     auto *feedback=root->findChild<QLabel*>("updateFeedback");

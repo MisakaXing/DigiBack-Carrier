@@ -5,7 +5,7 @@ enum Icon { Chip, SD, Undo };
 class Glyph final:public QWidget{
     Icon icon;bool caution;
 public:
-    Glyph(Icon kind,bool amber=false):icon(kind),caution(amber){setFixedSize(72,72);setAttribute(Qt::WA_TransparentForMouseEvents);}
+    Glyph(Icon kind,bool amber=false,int side=72):icon(kind),caution(amber){setFixedSize(side,side);setAttribute(Qt::WA_TransparentForMouseEvents);}
 protected:
     void paintEvent(QPaintEvent*)override{
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.scale(width()/64.,height()/64.);
@@ -30,6 +30,28 @@ inline QLabel *label(const QString &text,const char *name){
     auto *l=new QLabel(text);l->setTextFormat(Qt::PlainText);l->setWordWrap(true);
     l->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);l->setMinimumWidth(0);l->setObjectName(name);return l;
 }
+inline QString rollbackStyle(bool light){
+    return QStringLiteral(
+        "QDialog#rollbackSheet[albumDialog=true] QWidget#dialogCard{background:%1;border:1px solid %2;border-radius:32px;}"
+        "QFrame#rollbackCurrentCard{background:%3;border:1px solid %2;border-radius:24px;}"
+        "QFrame#rollbackTargetCard{background:%4;border:1px solid %5;border-radius:24px;}"
+        "QLabel#rollbackHeading{font-size:48px;font-weight:650;color:%6;}"
+        "QLabel#rollbackFromVersion,QLabel#rollbackToVersion{font-size:46px;font-weight:650;color:%6;}"
+        "QLabel#rollbackCaption,QLabel#rollbackTargetCaption,QDialog#rollbackSheet QLabel#updateSheetBody,QLabel#rollbackWarning{font-size:32px;color:%6;}"
+        "QLabel#rollbackArrow{font-size:36px;color:%7;}"
+        "QLabel#rollbackCaption{color:%7;}QLabel#rollbackTargetCaption{color:%5;}QLabel#rollbackWarning{color:%8;}"
+        "QDialog#rollbackSheet QPushButton#cancelRollback,QDialog#rollbackSheet QPushButton#confirmRollback{font-size:34px;font-weight:650;border-radius:24px;}"
+        "QDialog#rollbackSheet QPushButton#confirmRollback:enabled{background:%9;color:white;}"
+        "QDialog#rollbackSheet QPushButton#confirmRollback:pressed{background:#0556ad;}"
+        "QDialog#rollbackSheet[rollbackCompact=true] QLabel#rollbackHeading{font-size:42px;}"
+        "QDialog#rollbackSheet[rollbackCompact=true] QLabel#rollbackFromVersion,QDialog#rollbackSheet[rollbackCompact=true] QLabel#rollbackToVersion{font-size:38px;}"
+        "QDialog#rollbackSheet[rollbackCompact=true] QLabel#rollbackCaption,QDialog#rollbackSheet[rollbackCompact=true] QLabel#rollbackTargetCaption{font-size:28px;}"
+        "QDialog#rollbackSheet[rollbackCompact=true] QLabel#updateSheetBody,QDialog#rollbackSheet[rollbackCompact=true] QLabel#rollbackWarning{font-size:29px;}"
+        "QDialog#rollbackSheet[rollbackCompact=true] QPushButton#cancelRollback,QDialog#rollbackSheet[rollbackCompact=true] QPushButton#confirmRollback{font-size:31px;}"
+    ).arg(light?"#f9fbfe":"#22272f",light?"#c9d6e6":"#435161",light?"#edf2f7":"#303a47",
+          light?"#e7f1ff":"#203954",light?"#074f9e":"#82c2ff",light?"#18212b":"#f2f4f6",
+          light?"#48586d":"#c3cdd9",light?"#764800":"#ffca82",light?"#0865c4":"#0868cf");
+}
 inline QString style(bool light){
     const AlbumTheme t{light};
     return QStringLiteral(
@@ -49,7 +71,7 @@ inline QString style(bool light){
         "QPushButton#rollbackAction,QPushButton#rollbackRetry{text-align:center;}"
     ).arg(light?"#ffffff":"#1e2228",light?"#cfd9e6":"#343d48",light?"#ecf4ff":"#142235",
           light?"#aecff7":"#264769",t.ink().name(),t.muted().name(),light?"#965500":"#ffb955",
-          light?"#147343":"#4ed99a",light?"#0667ca":"#0876e9");
+          light?"#147343":"#4ed99a",light?"#0667ca":"#0876e9")+rollbackStyle(light);
 }
 inline QFrame *row(Icon icon,const QString &title,QLabel *value,QWidget *action=nullptr,const char *name="updateCardBase"){
     auto *f=new QFrame;f->setObjectName(name);f->setMinimumHeight(icon==Chip?126:150);
