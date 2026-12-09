@@ -32,6 +32,33 @@ class Policy(unittest.TestCase):
         self.assertEqual(run(p, (12470,12558)), 12700)
         self.assertEqual(run(p, None), 12700)
 
+    def test_real_r37_fixture_end_to_end(self):
+        with TemporaryDirectory() as td:
+            cfg, chip, cal = [Path(td)/x for x in ("bq.json","id","cal.json")]
+            chip.write_text("123456789abcdef0123456789abcdef0")
+            with patch.object(adc,"CHARGE_PROFILE",cfg), patch.object(adc,"CHIP_ID",chip), \
+                 patch.object(adc,"VOLTAGE_CALIBRATION",cal), patch.object(adc,"read",return_value=0x04f6), \
+                 patch.object(adc,"transfer") as wr:
+                ident, fp = adc.calibration_identity()
+                cal.write_text(json.dumps(dict(schema=2,device_serial=ident,chip_id_sha256=fp,
+                                    reference_millivolts=12470,adc_millivolts=12558)))
+                cal.chmod(0o600)
+                cfg.write_text('{"target_millivolts":12700,"pack_max_millivolts":13050}')
+                self.assertEqual(adc.load_voltage_calibration_pair(),(12470,12558))
+                self.assertEqual(round(12742*adc.load_voltage_calibration()),12653)
+                self.assertEqual(12742-round(12742*adc.load_voltage_calibration()),89)
+                self.assertEqual(adc.apply_charge_voltage(),12700)
+                wr.assert_not_called()
+                commissioned=fixture(12470,12512,12558)
+                commissioned["vreg_commissioning"].update(serial=ident,silicon_sha256=fp)
+                cfg.write_text(json.dumps(commissioned))
+                self.assertEqual(adc.configured_charge_target(),12600)
+                self.assertEqual(round(12600*(1-adc.load_voltage_calibration())),88)
+                chip.write_text("00000000000000010000000000000002")
+                self.assertIsNone(adc.load_voltage_calibration_pair())
+                self.assertEqual(adc.load_voltage_calibration(),1.0)
+                self.assertEqual(adc.configured_charge_target(),12600)
+
     def test_thresholds_and_sign(self):
         for ref,wanted in [(12600,12600),(12501,12600),(12500,12700),(12470,12700),
                            (12699,12600),(12700,12500),(12780,12500)]:
