@@ -20,6 +20,12 @@ phaseone capture --device /dev/fw1 --output captures/enhanced-001 --timeout 60
 phaseone listen --device /dev/fw1 --output captures/enhanced-session --frame-timeout 30
 ```
 
-实际设备路径从探测结果确认。Enhanced 命令未指定 `--iso` 时沿用后背上的 ISO 设置。输出为文件和 CLI 事件，Qt 自动采集仍使用已验证的图形流程。
+实际设备路径从探测结果确认。Enhanced 命令未指定 `--iso` 时沿用后背上的 ISO 设置。CLI 输出为文件和事件。Qt 使用探测结果的实时能力位区分 Enhanced 与已验证的 Legacy 路径；启动监听前，后端重新检查所选 GUID 和协议，不从一个协议降级试写另一个协议。Enhanced 不自动写入默认 ISO。
+
+## Qt 接入候选
+
+Enhanced 复用原有的单次预位、连续重启监听、接收／显影／保存进度和正式照片发布流程。有效 IIQ 由独立的 LibRaw 显影进程处理，不冒充 H25 的 Capture One 专用颜色管线。普通模式保存全分辨率 JPEG 和带预览的 IIQ；仅 RAW 模式发布含内嵌预览的 IIQ。显影阶段保留原始传输和未处理的 IIQ，只有发布成功才清理相应接收缓存。JPEG 和发布后的 IIQ 以首次有效收图时间作为拍摄时间近似，不声称读取了物理快门触发时间。
+
+发布包必须同时包含匹配版本的 Rust CLI、Qt Viewer 和支持 `--capture` 的 `phaseone-full-preview`（LibRaw）。单参数全尺寸预览 CLI 保持兼容。Enhanced 帧的格式、包络、显影或保存失败时明确报错，不将仅成功传输标记为照片已保存。离线模拟只能验证软件接入；真正的 FireWire 传输、设备固件兼容性与长期连续拍摄，仍需使用实际型号验收。
 
 P21/P30/P45 和后期 P+ 的原厂固件已经确认会报告 Enhanced。模拟后背可以验证两套开始和结束命令、帧组装、重传和 IIB 交换的边界，无法验证某台后背的固件、控制器和传感器在真实链路上的表现。早期 H/LightPhase、P20/P25 的不同固件及具备 FireWire 的 IQ 型号，仍需按实际 ROM、能力字和格式上机逐型号验收。超出实现范围的采样或 IIQ 格式会记录原因，后端不会把传输数据当作同一型号的 Bayer 像素。Leaf SBP2 属于另一条协议。

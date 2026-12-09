@@ -2667,8 +2667,9 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             bridgeState=FirewireBridge::inspect();bridgeAge.start();
         }
         const bool bridgeFault=appliance&&FirewireBridge::definitelyUnavailable(bridgeState);
-        const bool unsupported=!d.isEmpty()&&!d["supported"].toBool()&&d["capability_error"].toString().isEmpty();
-        const bool known=!bridgeFault&&!boardPowerOff&&(d["recognized"].toBool()||d["supported"].toBool());
+        const bool captureAvailable=s["capture_available"].toBool(d["supported"].toBool());
+        const bool unsupported=!d.isEmpty()&&!captureAvailable&&d["capability_error"].toString().isEmpty();
+        const bool known=!bridgeFault&&!boardPowerOff&&(d["recognized"].toBool()||captureAvailable);
         back->title=boardPowerOff?"供电已关":bridgeFault?"火线桥异常":unsupported?"后背未适配":known?d["model"].toString():"未连接";
         back->dot=(bridgeFault||unsupported)&&!boardPowerOff?QColor("#e99a46"):known?QColor("#22ea38"):QColor("#777b80");
         const QString wb=s["wb"].toString("自动白平衡");

@@ -19,6 +19,9 @@ pub struct Device {
     pub family: String,
     pub features: Option<FeatureSet>,
     pub capture_protocol: Option<&'static str>,
+    /// Experimental capture eligibility, not proof of real-body or render support.
+    pub enhanced_ui_candidate: bool,
+    pub enhanced_capture_reason: Option<String>,
     pub capability_error: Option<String>,
     pub feature_query_required: bool,
     pub back_info: Option<BackInfo>,
@@ -110,7 +113,7 @@ impl Device {
         let unit = (units.len() == 1).then(|| units[0]);
         let model_id = unit.and_then(|u| u.model_id);
         let found = model_id.and_then(registry::lookup);
-        let mut device = Self { device:path.into(), model: found.map(|m|m.name.clone()).unwrap_or_else(||"Unknown Phase One / IEEE1394 device".into()), model_id, serial:rom.serial.clone(), guid:rom.guid.clone(), recognized: found.is_some(), provider:found.map(|m|m.provider.clone()).unwrap_or_default(), identification_level:if found.is_some(){"model"}else{"unknown"}.into(), identity_source:"configuration-rom".into(), leaf_identity:None, family:found.map(|m|m.family.clone()).unwrap_or_default(), features:None, capture_protocol:None, capability_error:None, feature_query_required:false, back_info:None, decimal_firmware_version:None, supported:false, support_reason: "Read-only until live capability and geometry checks pass; supported capture profile: LightPhase BB01 only".into(), iso_values:Vec::new(), factory_iso_values:found.map(|m|m.iso.clone()).unwrap_or_default(), generation, capabilities: None, csr_bases:unit.map(|u|u.csr_bases.clone()).unwrap_or_default(), rom };
+        let mut device = Self { device:path.into(), model: found.map(|m|m.name.clone()).unwrap_or_else(||"Unknown Phase One / IEEE1394 device".into()), model_id, serial:rom.serial.clone(), guid:rom.guid.clone(), recognized: found.is_some(), provider:found.map(|m|m.provider.clone()).unwrap_or_default(), identification_level:if found.is_some(){"model"}else{"unknown"}.into(), identity_source:"configuration-rom".into(), leaf_identity:None, family:found.map(|m|m.family.clone()).unwrap_or_default(), features:None, capture_protocol:None, enhanced_ui_candidate:false, enhanced_capture_reason:None, capability_error:None, feature_query_required:false, back_info:None, decimal_firmware_version:None, supported:false, support_reason: "Read-only until live capability and geometry checks pass; supported capture profile: LightPhase BB01 only".into(), iso_values:Vec::new(), factory_iso_values:found.map(|m|m.iso.clone()).unwrap_or_default(), generation, capabilities: None, csr_bases:unit.map(|u|u.csr_bases.clone()).unwrap_or_default(), rom };
         device.identify_leaf_rom();
         Ok(device)
     }
@@ -270,6 +273,8 @@ impl Device {
     }
 
     fn read_features<T: Transport>(&mut self, transport: &mut T, initialize_query: bool) -> Result<()> {
+        self.enhanced_ui_candidate = false;
+        self.enhanced_capture_reason = None;
         let generation = self.generation;
         let cs = self.base("CSCSR")?;
         let cap44 = checked_read(transport, generation, cs + 0x44)?;
@@ -324,11 +329,11 @@ impl Device {
         self.iso_values = features.iso.usable_values.clone();
         self.features = Some(features);
         self.support_reason = if self.capture_protocol == Some("enhanced") {
-            "Enhanced still acquisition is available from the CLI; the full display pipeline needs hardware validation".into()
+            "Enhanced optical-back capture selected from live capabilities; physical validation pending".into()
         } else {
             "Model identified; board display capture is validated only for the implemented LightPhase/H25 profiles".into()
         };
-        if matches!(self.model_id,Some(0x42|0x50)) {
+        if self.capture_protocol == Some("legacy") && matches!(self.model_id,Some(0x42|0x50)) {
             let c = Capabilities {
                 cap44, cap48,
                 transfer: checked_read(transport, generation, cs + 0x6c)?,
@@ -354,6 +359,15 @@ impl Device {
                 self.support_reason=format!("Legacy {} capture profile: live geometry, packet protocol and ISO verified before arming",self.model);
             }
             self.capabilities = Some(c);
+        }
+        if self.capture_protocol == Some("enhanced") {
+            let check = checked_read(transport, generation, cs + 0x38).and_then(|format| {
+                crate::enhanced_capture::check_ui_candidate(self, cap44, cap48, format)
+            });
+            match check {
+                Ok(()) => self.enhanced_ui_candidate = true,
+                Err(e) => self.enhanced_capture_reason = Some(format!("{e:#}")),
+            }
         }
         Ok(())
     }
@@ -395,7 +409,26 @@ impl Device {
 /// Original CaptureCore FUN_102305a0 waits 100 ms after disabling TSCSR+8.
 pub const TRANSFER_DISABLE_SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// The historical cold recovery works even if capability discovery is incomplete.
+/// Check the identity and try *only* the read-only protocol bit. Never send
+/// the legacy transfer-stop sequence to a positively identified Enhanced back.
+pub fn check_recovery_protocol<T: Transport>(io: &mut T, d: &Device, guid: &str) -> Result<()> {
+    ensure!(d.recognized && d.provider=="phase-one-csr" && matches!(d.model_id, Some(0x42 | 0x50)),
+        "not a known Legacy recovery identity");
+    ensure!(guid.len()==16 && guid.bytes().all(|b| b.is_ascii_hexdigit()) && d.guid.eq_ignore_ascii_case(guid),
+        "recovery GUID mismatch");
+    ensure!(io.checked_generation()?==d.generation, "bus reset before recovery protocol check");
+    let address = d.base("CSCSR")?.checked_add(0x48).context("invalid capability CSR")?;
+    let capabilities = io.read(address);
+    ensure!(io.checked_generation()?==d.generation, "bus reset during recovery protocol check");
+    if let Ok(cap48) = capabilities {
+        ensure!(cap48 & (1<<8)==0, "refusing legacy recovery on Enhanced protocol");
+    }
+    Ok(())
+}
+
 pub fn recover_transfer<T: Transport>(transport: &mut T, device: &Device, expected_guid: &str) -> Result<Value> {
+    ensure!(device.capture_protocol != Some("enhanced"), "refusing legacy recovery on Enhanced protocol");
     ensure!(device.recognized && device.provider == "phase-one-csr" && matches!(device.model_id, Some(0x42 | 0x50)),
             "transfer recovery requires a known LightPhase/H25 ROM identity");
     ensure!(expected_guid.len() == 16 && expected_guid.bytes().all(|b| b.is_ascii_hexdigit()), "expected GUID must be exactly 16 hex digits");
@@ -505,4 +538,44 @@ pub fn status<T: Transport>(transport: &mut T, device: &Device) -> Result<Value>
         "exposure_microseconds":exposure_us,
         "exposure_seconds":exposure_us.map(|v|v as f64/1_000_000.0),
         "note":"Input/orientation words are uninterpreted; an exposure time does not alone confirm a valid scene."}))
+}
+
+#[cfg(test)]
+mod enhanced_discovery_tests {
+    use super::*;
+    use crate::transport::Packet;
+    // Real legacy model identity, synthetic Enhanced capability words. The
+    // probe must use the live route, without any Legacy-only geometry reads.
+    struct Probe { words:Vec<u32>, cs:u64, cap44:u32 }
+    impl Transport for Probe {
+        fn generation(&self)->u32{7}
+        fn rom(&mut self)->Result<Vec<u32>>{Ok(self.words.clone())}
+        fn read(&mut self,addr:u64)->Result<u32>{
+            match addr.checked_sub(self.cs) {
+                Some(0x44) => Ok(self.cap44), Some(0x48) => Ok((1<<8)|(1<<7)),
+                Some(0x38) => Ok(0x4000), Some(0x30) => Ok(50),
+                _ => anyhow::bail!("unexpected non-capability discovery read"),
+            }
+        }
+        fn write(&mut self,_:u64,_:u32)->Result<()>{panic!("discovery must never write")}
+        fn rx_start(&mut self,_:u32,_:u32,_:u32)->Result<u32>{unreachable!()}
+        fn rx_next(&mut self,_:usize,_:u32)->Result<Option<Packet>>{unreachable!()}
+        fn rx_stop(&mut self)->Result<()>{unreachable!()}
+    }
+    #[test]
+    fn automatic_route_is_not_determined_by_model_or_iso_ui() {
+        let rom=Rom::from_wire(include!("../fixtures/h25-cc001193-rom.rs")).unwrap();
+        let d=Device::identify("offline",rom,7).unwrap();
+        let mut io=Probe{words:d.rom.words.clone(),cs:d.base("CSCSR").unwrap(),cap44:1<<23};
+        for ready in [true,false] {
+            if !ready {io.cap44=0;}
+            let probed=Device::discover(&mut io,"offline").unwrap();
+            assert_eq!(probed.model_id,Some(0x50));
+            assert_eq!(probed.capture_protocol,Some("enhanced"));
+            assert!(!probed.supported);
+            assert_eq!(probed.enhanced_ui_candidate,ready,"{:?}",probed.enhanced_capture_reason);
+            assert_eq!(probed.enhanced_capture_reason.is_none(),ready);
+            assert!(probed.capability_error.is_none());
+        }
+    }
 }

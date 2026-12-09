@@ -183,7 +183,7 @@ fn main_command(args: &[String]) -> Result<()> {
             let d = if initialize == "1" {
                 Device::discover_with_feature_query(&mut native, path)?
             } else { Device::discover(&mut native, path)? };
-            emit(json!({"event":"features", "device":d, "explicit_feature_query":initialize=="1"}));
+            emit(json!({"event":"features", "device":described_device(&d)?, "explicit_feature_query":initialize=="1"}));
         }
         "recover" => {
             validate(&opts, &["--device", "--expected-guid"])?;
@@ -191,6 +191,7 @@ fn main_command(args: &[String]) -> Result<()> {
             let guid = required(&opts, "--expected-guid")?;
             let mut native = Native::open(path)?;
             let d = Device::discover_identity(&mut native, path)?;
+            device::check_recovery_protocol(&mut native, &d, guid)?;
             emit(device::recover_transfer(&mut native, &d, guid)?);
         }
         "probe" => {
@@ -290,6 +291,8 @@ fn main_command(args: &[String]) -> Result<()> {
                     "--frames",
                     "--rearm-delay-ms",
                     "--calibration-dir",
+                    "--expected-guid",
+                    "--expected-protocol",
                 ],
             )?;
             let path = required(&opts, "--device")?;
@@ -310,6 +313,15 @@ fn main_command(args: &[String]) -> Result<()> {
                 .parse::<u64>()?;
             let mut native = Native::open(path)?;
             let d = Device::discover(&mut native, path)?;
+            // A /dev/fwN number can be reassigned between the GUI probe and
+            // launching this process. The rediscovery above is read-only.
+            validate_listen_identity(&d.guid, d.capture_protocol,
+                opts.get("--expected-guid").map(String::as_str),
+                opts.get("--expected-protocol").map(String::as_str))?;
+            if opts.get("--expected-protocol").is_some_and(|v| v == "enhanced") {
+                ensure!(d.enhanced_ui_candidate, "Enhanced capability preflight failed: {}",
+                    d.enhanced_capture_reason.as_deref().or(d.capability_error.as_deref()).unwrap_or("incomplete discovery"));
+            }
             let rearm_delay_ms = opts.get("--rearm-delay-ms")
                 .map(|s| s.parse::<u64>()).transpose()?
                 .unwrap_or(capture::DEFAULT_REARM_DELAY.as_millis() as u64);
@@ -345,6 +357,33 @@ fn main_command(args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+fn validate_listen_identity(guid: &str, protocol: Option<&str>, expected_guid: Option<&str>,
+                            expected_protocol: Option<&str>) -> Result<()> {
+    if let Some(expected) = expected_guid {
+        ensure!(expected.len()==16 && expected.bytes().all(|b| b.is_ascii_hexdigit()) && guid.eq_ignore_ascii_case(expected),
+                "camera GUID changed since selection");
+    }
+    if let Some(expected) = expected_protocol {
+        ensure!(matches!(expected, "enhanced" | "legacy"), "invalid expected protocol");
+        ensure!(protocol == Some(expected), "camera capture protocol changed or unavailable");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod listen_guard_tests {
+    use super::validate_listen_identity as check;
+    #[test]
+    fn mismatched_or_unknown_live_identity_cannot_use_stale_ui_authorization() {
+        assert!(check("Aa00000000000000",Some("enhanced"),Some("aa00000000000000"),Some("enhanced")).is_ok());
+        assert!(check("BB00000000000000",Some("enhanced"),Some("aa00000000000000"),Some("enhanced")).is_err());
+        assert!(check("aa00000000000000",Some("legacy"),Some("aa00000000000000"),Some("enhanced")).is_err());
+        assert!(check("aa00000000000000",None,Some("aa00000000000000"),Some("legacy")).is_err());
+        assert!(check("aa00000000000000",Some("legacy"),None,Some("unknown")).is_err());
+        assert!(check("aa00000000000000",Some("legacy"),None,None).is_ok());
+    }
+}
+
 fn main() {
     capture::install_signal_handlers();
     let args: Vec<_> = std::env::args().skip(1).collect();

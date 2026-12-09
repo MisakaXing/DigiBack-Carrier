@@ -11,6 +11,7 @@
 #include "gpu_composition_layer.h"
 #include "boot_splash.h"
 #include <QStorageInfo>
+#include <QImageReader>
 #include <QTimeZone>
 #include <QElapsedTimer>
 #include <QDeadlineTimer>
@@ -70,6 +71,34 @@ namespace {
 // full-size JPEG, packet records, filesystem overhead and working margin.
 constexpr qint64 CaptureWorkspaceMinimum = 2560LL * 1024 * 1024;
 
+bool enhancedBack(const QJsonObject &device)
+{
+    return device["capture_protocol"].toString() == "enhanced";
+}
+
+QString enhancedPreviewTool()
+{
+    return QDir(QCoreApplication::applicationDirPath()).filePath("phaseone-full-preview");
+}
+
+bool canReceive(const QJsonObject &device)
+{
+    if (!enhancedBack(device))
+        return device["supported"].toBool();
+    return device["enhanced_ui_candidate"].toBool() &&
+           QFileInfo(enhancedPreviewTool()).isExecutable();
+}
+
+bool captureFile(const QString &file, const QString &session, const QString &name)
+{
+    const QFileInfo source(file);
+    const auto root = QFileInfo(session).canonicalFilePath();
+    const auto dest = source.canonicalFilePath();
+    return source.fileName() == name && !root.isEmpty() &&
+           source.isFile() && !source.isSymLink() && source.size() > 0 &&
+           dest == QDir(root).filePath("frame-000001/" + name);
+}
+
 void trimIncompleteCaptures(const QString &stagingRoot, bool keepLatest)
 {
     const QDir staging(stagingRoot);
@@ -80,7 +109,9 @@ void trimIncompleteCaptures(const QString &stagingRoot, bool keepLatest)
         const QDir frame(QDir(session.absoluteFilePath()).filePath("frame-000001"));
         // Keep recoverable sensor data, including writes interrupted before meta.json.
         const QFileInfo raw(frame.filePath("sensor-u16le.bin"));
-        if (raw.exists() && raw.size() > 0)
+        if ((raw.exists() && raw.size() > 0) ||
+            QFileInfo(frame.filePath("capture.IIQ")).size() > 0 ||
+            QFileInfo(frame.filePath("enhanced-image.bin")).size() > 0)
             continue;
         const QFileInfo transport(frame.filePath("iso-full.bin"));
         if (keepLatest && !keptLatestIncomplete && transport.exists() && transport.size() > 0) {
@@ -166,6 +197,7 @@ QPoint mouseGlobalPosition(const QMouseEvent *event){
 }
 QString renderModelForDescriptor(const QJsonObject &description){
  const auto name=description["model"].toString().toUpper().remove(' ');
+ if(enhancedBack(description))return "enhanced-"+QString::fromLatin1(name.toUtf8().toHex());
  if(description["model_id"].toInt()==80||name=="H25")return "H25";
  if(description["model_id"].toInt()==66||name=="LIGHTPHASE"||description["serial"]=="BB010542")return "LightPhase";
  if(description["model_id"].toInt()==82&&name=="P25")return "P25";
@@ -289,6 +321,8 @@ class Viewer : public QMainWindow {
  QDeadlineTimer discoveryDeadline{QDeadlineTimer::Forever};
  bool renderPreviewOnly=false;
  bool renderEmbedded=false;
+ bool renderingEnhanced=false,receivingEnhanced=false;
+ QTimer enhancedRenderDeadline;
   bool storageBlocked=false,powerBlocked=false,cameraPowerOff=false,probeInvalidated=false;int receivedFrames=0;QProcess receiver;QByteArray receiverPending;struct FrameRenderJob { QString meta; QJsonObject options; quint64 captureId; };
   QQueue<FrameRenderJob> renderQueue;QJsonObject receivingRenderOptions;bool watchRequested=false,receiverArmed=false,frameReceiving=false,receiverStopping=false,initialArmWaiting=false;int pendingIso=0,listenNumber=0;QString expectedGuid,activeRenderMeta,lastIiqStatus;
   CaptureLifecycle captureLifecycle;
@@ -467,7 +501,7 @@ class Viewer : public QMainWindow {
  }
  void append(const QString &s){log->appendPlainText(DisplayPaths::text(s));std::cerr<<s.toUtf8().constData()<<std::endl;}
  bool isoReady()const{const auto d=devices->currentData().toJsonObject();const auto f=d["features"].toObject();return f.isEmpty()?d["supported"].toBool():f["iso"].toObject()["ready"].toBool();}
- void busy(bool value){const bool listening=receiver.state()!=QProcess::NotRunning;const auto d=devices->currentData().toJsonObject();refresh->setEnabled(!powerBlocked&&!value&&!listening);setIso->setEnabled(!powerBlocked&&!value&&!frameReceiving&&isoReady());capture->setEnabled(!powerBlocked&&!storageBlocked&&!value&&!listening&&!watchRequested&&d["supported"].toBool());queryFeatures->setEnabled(!powerBlocked&&!value&&!listening&&(d["recognized"].toBool()&&d["provider"].toString()=="phase-one-csr"||d["provider"].toString()=="leaf-sbp2"));load->setEnabled(!value);devices->setEnabled(!powerBlocked&&!value&&!listening);iso->setEnabled(!powerBlocked&&!value&&!frameReceiving&&isoReady());cli->setEnabled(!value&&!listening);cancel->setEnabled(value||listening||watchRequested);cancel->setText(watchRequested||listening?"暂停接收":"取消");}
+ void busy(bool value){const bool listening=receiver.state()!=QProcess::NotRunning;const auto d=devices->currentData().toJsonObject();refresh->setEnabled(!powerBlocked&&!value&&!listening);setIso->setEnabled(!powerBlocked&&!value&&!frameReceiving&&isoReady());capture->setEnabled(!powerBlocked&&!storageBlocked&&!value&&!listening&&!watchRequested&&canReceive(d));queryFeatures->setEnabled(!powerBlocked&&!value&&!listening&&(d["recognized"].toBool()&&d["provider"].toString()=="phase-one-csr"||d["provider"].toString()=="leaf-sbp2"));load->setEnabled(!value);devices->setEnabled(!powerBlocked&&!value&&!listening);iso->setEnabled(!powerBlocked&&!value&&!frameReceiving&&isoReady());cli->setEnabled(!value&&!listening);cancel->setEnabled(value||listening||watchRequested);cancel->setText(watchRequested||listening?"暂停接收":"取消");}
  void updateSelectedDevice(bool updateRendering=true){
   const auto guid=devices->currentData().toJsonObject()["guid"].toString();
   if(!guid.isEmpty()){
@@ -477,7 +511,7 @@ class Viewer : public QMainWindow {
   const auto d=devices->currentData().toJsonObject();if(updateRendering)useRenderSettings(renderModelForDescriptor(d));iso->clear();for(const auto &v:d["iso_values"].toArray())iso->addItem(QString::number(v.toInt()),v.toInt());
   if(iso->count()==0)iso->addItem("ISO 尚未就绪",-1);else{const int at=iso->findData(wantedIso);iso->setCurrentIndex(at>=0?at:0);}
   const auto f=d["features"].toObject();const auto i=f["iso"].toObject();QStringList options;for(const auto &v:i["advertised_values"].toArray())options<<QString::number(v.toInt());
-  const QString captureState=d["supported"].toBool()?"RAW采集可用":"RAW采集尚未适配";
+  const QString captureState=canReceive(d)?"RAW采集可用":"RAW采集尚未适配";
   featureSummary->setText(d.isEmpty()?"等待后背连接":QString("%1 · %2 · %3；ISO：%4%5").arg(d["model"].toString(),f["protocol"].toString(d["provider"].toString()),captureState,isoReady()?"可调整":"不可调整",options.isEmpty()?QString():"；原厂档位 "+options.join(" / ")));
   featureSummary->setToolTip(DisplayPaths::text(i["reason"].toString()+"\n"+d["support_reason"].toString()+"\n"+d["capability_error"].toString()));busy(process.state()!=QProcess::NotRunning);
  }
@@ -507,7 +541,7 @@ class Viewer : public QMainWindow {
  void start(const QString &op,const QStringList &args,const QString &program=QString()){
    processReportedError.clear();
    processErrorTail.clear();
-  operation=op;pending.clear();cancelRequested=false;busy(true);status->setText(op=="capture"?"正在准备接收，请等待就绪提示后释放机械快门":op=="render"?"GPU 全分辨率显影与 CPU JPEG 编码中…":"正在读取后背状态…");
+  operation=op;pending.clear();cancelRequested=false;busy(true);status->setText(op=="capture"?"正在准备接收，请等待就绪提示后释放机械快门":op=="render"?(renderingEnhanced?"Enhanced IIQ 显影与 JPEG 编码中…":"GPU 全分辨率显影与 CPU JPEG 编码中…"):"正在读取后背状态…");
   append(QString("启动 %1 %2").arg(program.isEmpty()?cli->text():program,args.join(' ')));process.setProgram(program.isEmpty()?cli->text():program);process.setArguments(args);auto environment=QProcessEnvironment::systemEnvironment();
 #ifdef Q_OS_LINUX
  if(op=="render"){const auto platform=qEnvironmentVariable("PHASEONE_RENDER_PLATFORM","offscreen");environment.insert("QT_QPA_PLATFORM",platform);environment.insert("PHASEONE_HEADLESS_EGL",platform=="offscreen"?"1":"0");if(platform=="offscreen")environment.insert("EGL_PLATFORM","surfaceless");else environment.remove("EGL_PLATFORM");}
@@ -520,6 +554,7 @@ class Viewer : public QMainWindow {
   const bool h25=renderSettingsModel=="H25";
   const bool hasC1=hasCaptureOneDevelopment(renderSettingsModel);
   const bool p25=renderSettingsModel=="P25";
+  const bool enhanced=renderSettingsModel.startsWith("enhanced-");
   
   if(auto *items=qobject_cast<QStandardItemModel*>(colorPipeline->model()))for(int i=0;i<colorPipeline->count();++i){
    const auto pipeline=colorPipeline->itemData(i).toString();
@@ -530,13 +565,13 @@ class Viewer : public QMainWindow {
   if(auto *items=qobject_cast<QStandardItemModel*>(cameraProfile->model()))for(int i=0;i<cameraProfile->count();++i)items->item(i)->setEnabled(h25||p25||cameraProfile->itemData(i)!="Generic"&&cameraProfile->itemData(i)!="Generic - Easy Gray");
   cameraProfile->setItemText(cameraProfile->findData("Generic"),p25?"通用 · P25":"通用 · H25");
   cameraProfile->setItemText(cameraProfile->findData("Generic - Easy Gray"),p25?"柔和灰阶 · P25":"柔和灰阶 · H25");
-  colorPipeline->setItemText(colorPipeline->findData("generic"),h25?"基础显影 · H25":"基础显影");
+  colorPipeline->setItemText(colorPipeline->findData("generic"),enhanced?"LibRaw · Enhanced":h25?"基础显影 · H25":"基础显影");
   colorPipeline->setItemText(colorPipeline->findData("c1-lightphase-v9"),h25?"C1 显影 · H25 V9 float（适配）":"C1 原厂兼容 · V9 float（验证中）");
   if(lockWhiteBalance)lockWhiteBalance->setEnabled(renderedWb.size()==3);cameraProfile->setEnabled(colorPipeline->currentData().toString()!="generic");
   wbAutoMethod->setItemText(wbAutoMethod->findData("camera-auto"),h25?"原厂自动 V2012 · H25型号":"原厂自动 V2012");wbMode->setToolTip(h25?"H25预设和色温采用型号专用表；阴天、阴影和HMI由色温推算。自动结果仍受场景及RAW校准影响":"");
   for(const auto &item:QList<QPair<QString,QString>>{{"阴天","cloudy"},{"阴影","shade"},{"HMI","hmi"}}){const int index=wbMode->findData(item.second);if(index>=0)wbMode->setItemText(index,item.first+(h25?"（色温推算）":""));}
-  colorPipeline->setToolTip(p25?"P25 原厂 ICC 与专用九点曲线，已支持离线 IIQ 显影":h25?"H25 使用共享 C1 Film/Gamma 显影与 H25 原装 ICC；未完整复刻原厂暗场和坏点校准":"原厂兼容：LightPhase 原始 ICC 与恢复的曲线；去马赛克和暗场尚未完全复刻");
-  const auto mode=wbMode->currentData().toString();const bool automatic=mode=="auto",custom=mode=="custom-temperature";wbAutoMethod->setEnabled(automatic);wbStrength->setEnabled(automatic);wbBias->setEnabled(automatic);wbTemperature->setEnabled(custom);wbTint->setEnabled(custom);
+  colorPipeline->setToolTip(enhanced?"Enhanced IIQ 使用 LibRaw 显影；不套用 Legacy 专用颜色曲线":p25?"P25 原厂 ICC 与专用九点曲线，已支持离线 IIQ 显影":h25?"H25 使用共享 C1 Film/Gamma 显影与 H25 原装 ICC；未完整复刻原厂暗场和坏点校准":"原厂兼容：LightPhase 原始 ICC 与恢复的曲线；去马赛克和暗场尚未完全复刻");
+  const auto mode=wbMode->currentData().toString();const bool automatic=mode=="auto",custom=mode=="custom-temperature";wbAutoMethod->setEnabled(automatic&&!enhanced);wbStrength->setEnabled(automatic&&!enhanced);wbBias->setEnabled(automatic&&!enhanced);wbTemperature->setEnabled(custom);wbTint->setEnabled(custom);
  }
  void useRenderSettings(const QString &model){
   if(model.isEmpty()||model==renderSettingsModel)return;
@@ -547,7 +582,7 @@ class Viewer : public QMainWindow {
   const auto choose=[](QComboBox *box,const QString &value,const QString &fallback){const int found=box->findData(value);box->setCurrentIndex(found>=0?found:box->findData(fallback));};
   choose(colorPipeline,stored["color_pipeline"].toString(),"generic");
   choose(cameraProfile,stored["c1_profile"].toString(),model=="P25"?"Product Flash":"Outdoor Daylight");
-  const QString defaultWb=model=="P25"?"shot":"auto";
+  const QString defaultWb=model=="P25"||model.startsWith("enhanced-")?"shot":"auto";
   lockedWb=stored["wb_gains"].toArray();QString mode=stored["wb_mode"].toString(defaultWb);if(mode=="locked"&&lockedWb.size()!=3)mode=defaultWb;
   const QString defaultMethod=model=="P25"||model.startsWith("generic-")?"grayness-index":"camera-auto";
   choose(wbMode,mode,defaultWb);choose(wbAutoMethod,stored["wb_method"].toString(defaultMethod),defaultMethod);
@@ -566,6 +601,7 @@ class Viewer : public QMainWindow {
  }
   void render(const QString &meta,const QJsonObject &captureOptions={},quint64 captureId=0){
    renderCaptureId=captureId;
+   renderingEnhanced=false;
    if(!QFileInfo::exists(meta)){captureLifecycle.failed(captureId,"原始照片暂不可访问");framesToMirror.remove(meta);redevelopRequested=false;if(frameBeingDeveloped==meta){activeRenderMeta=meta;finishFrameDevelopment(false,"原始照片暂不可访问");}status->setText("原始照片暂不可访问，请结束USB读取或检查存储卡");return;}
   useRenderSettingsForMeta(meta);
   activeRenderMeta=meta;
@@ -575,6 +611,22 @@ class Viewer : public QMainWindow {
   QFile source(meta);
   QJsonObject metadata;
   if(source.open(QIODevice::ReadOnly))metadata=QJsonDocument::fromJson(source.readAll()).object();
+  if(metadata["capture_protocol"].toString()=="enhanced" || QFileInfo(meta).fileName()=="enhanced-frame.json"){
+   renderingEnhanced=true;
+   const auto iiq=QFileInfo(meta).dir().filePath("capture.IIQ");
+   renderPreviewOnly=options["embedded_preview_only"].toBool();
+   renderEmbedded=false;
+   if(!QFileInfo(iiq).isFile()||QFileInfo(iiq).isSymLink()){
+    finishFrameDevelopment(false,"没有可解码的 Enhanced IIQ；原始传输保留在接收缓存");
+    return;
+   }
+   renderedPath=QFileInfo(meta).dir().filePath("developed.jpg");
+   activeRenderOptions=options;
+   captureLifecycle.advance(captureId,"transcoding");
+   enhancedRenderDeadline.start(180000);
+   start("render",{"--capture",iiq,renderedPath,meta,QString::fromUtf8(QJsonDocument(options).toJson(QJsonDocument::Compact))},enhancedPreviewTool());
+   return;
+  }
   options=captureDevelopmentForModel(options,renderModelForDescriptor(metadata));
   const auto directory=QFileInfo(meta).dir();
   const auto stem=PhotoOutput::stem(metadata);
@@ -599,13 +651,13 @@ class Viewer : public QMainWindow {
   if(name=="features"){const auto d=object["device"].toObject();for(int index=0;index<devices->count();++index)if(devices->itemData(index).toJsonObject()["guid"]==d["guid"]){devices->setItemData(index,d);break;}updateSelectedDevice();status->setText("型号功能已读取；"+d["model"].toString());}
   else if(name=="probe"){
    const auto previousGuid=devices->currentData().toJsonObject()["guid"].toString();const QSignalBlocker deviceSignals(devices);
-   devices->clear();for(const auto &v:object["devices"].toArray()){const auto d=v.toObject();if(d["rom"].toObject()["vendor_oui"].toInt()!=0xe058&&!d["recognized"].toBool()&&d["provider"].toString()!="leaf-sbp2")continue;QString label=d["model"].toString()+" · "+d["serial"].toString()+" · "+DisplayPaths::file(d["device"].toString());if(!d["supported"].toBool())label+="（协议尚未验证）";devices->addItem(label,d);}
+   devices->clear();for(const auto &v:object["devices"].toArray()){const auto d=v.toObject();if(d["rom"].toObject()["vendor_oui"].toInt()!=0xe058&&!d["recognized"].toBool()&&d["provider"].toString()!="leaf-sbp2")continue;QString label=d["model"].toString()+" · "+d["serial"].toString()+" · "+DisplayPaths::file(d["device"].toString());if(!canReceive(d))label+="（RAW 采集不可用）";devices->addItem(label,d);}
    const QString selectedGuid=expectedGuid.isEmpty()?previousGuid:expectedGuid;
    int selected=-1,firstSupported=-1,supportedCount=0;
    for(int i=0;i<devices->count();++i){
     const auto d=devices->itemData(i).toJsonObject();
     if(!selectedGuid.isEmpty()&&d["guid"].toString()==selectedGuid)selected=i;
-    if(d["supported"].toBool()){
+    if(canReceive(d)){
      if(firstSupported<0)firstSupported=i;
      ++supportedCount;
     }
@@ -627,7 +679,7 @@ class Viewer : public QMainWindow {
    renderedWb=object["wb"].toArray();updateWbControls();
    const auto iiq=object["iiq"].toObject();lastIiqStatus=iiq["status"]=="saved"?"；IIQ已保存":iiq["status"]=="error"?"；IIQ保存失败，详情见日志":QString();if(!iiq.isEmpty())append(QString::fromUtf8(QJsonDocument(iiq).toJson(QJsonDocument::Compact)));
    const int at=wbMode->findData(object["wb_mode"].toString());const QString mode=at>=0?wbMode->itemText(at):"白平衡";
-   lastWhiteBalance=QString("%1 · 估计 %2 K · 色调 %3").arg(mode).arg(qRound(object["wb_temperature_kelvin"].toDouble())).arg(object["wb_tint"].toDouble(),0,'f',1);
+   lastWhiteBalance=renderingEnhanced?QString():QString("%1 · 估计 %2 K · 色调 %3").arg(mode).arg(qRound(object["wb_temperature_kelvin"].toDouble())).arg(object["wb_tint"].toDouble(),0,'f',1);
    if(object["wb_mode"].toString()=="auto")lastWhiteBalance+=QString(" · 可信度 %1%").arg(qRound(100*object["wb_confidence"].toDouble()));
    if(!object["warnings"].toArray().isEmpty())append("显影提示："+object["warnings"].toArray().first().toString());
    }else if(name=="error"){
@@ -747,13 +799,18 @@ class Viewer : public QMainWindow {
    const QString key=recoveryDevice["guid"].toString()+":"+QString::number(recoveryDevice["generation"].toInt());
    if(identityRecoveryKey!=key){identityRecoveryKey=key;status->setText("正在关闭残留传输，随后重新读取后背状态…");start("recover-identity",{"recover","--device",recoveryDevice["device"].toString(),"--expected-guid",recoveryDevice["guid"].toString()});return;}
   }
-  const auto d=devices->currentData().toJsonObject();if(!d["supported"].toBool()){if(d["recognized"].toBool()&&!d["capability_error"].toString().isEmpty()){status->setText("后背状态读取暂未完成，正在自动重试…");retryDiscovery();return;}if(d["recognized"].toBool()||d["provider"].toString()=="leaf-sbp2")failArming("型号已识别，但尚未支持 RAW 采集");else startReceiver();return;}
+  const auto d=devices->currentData().toJsonObject();if(!canReceive(d)){if(d["recognized"].toBool()&&!d["capability_error"].toString().isEmpty()){status->setText("后背状态读取暂未完成，正在自动重试…");retryDiscovery();return;}if(d["recognized"].toBool()||d["provider"].toString()=="leaf-sbp2")failArming(enhancedBack(d)?(!QFileInfo(enhancedPreviewTool()).isExecutable()?QString("缺少 Enhanced IIQ 显影组件"):d["enhanced_capture_reason"].toString("Enhanced 后背能力不满足收图条件")):QString("型号已识别，但尚未支持 RAW 采集"));else startReceiver();return;}
+  if(enhancedBack(d)){
+   expectedGuid=guid;identityRecoveryKey.clear();pendingIso=0;
+   startReceiver();
+   return;
+  }
   expectedGuid=guid;identityRecoveryKey.clear();wantedIso=iso->currentData().toInt();pendingIso=wantedIso;if(qEnvironmentVariableIntValue("PHASEONE_RECOVER_STALE")){start("recover",{"recover","--device",d["device"].toString(),"--expected-guid",d["guid"].toString()});}else advanceJobs();
  }
  void startReceiver(){
   if(powerBlocked||storageBlocked||!watchRequested||closing||receiver.state()!=QProcess::NotRunning)return;
   const auto d=devices->currentData().toJsonObject();
-  if(!d["supported"].toBool()||(!expectedGuid.isEmpty()&&d["guid"].toString()!=expectedGuid)){status->setText(d.isEmpty()?QString("未检测到后背，请检查后背供电和火线电缆"):QString("等待已选且协议已验证的后背连接…"));retryDiscovery();return;}
+  if(!canReceive(d)||(!expectedGuid.isEmpty()&&d["guid"].toString()!=expectedGuid)){status->setText(d.isEmpty()?QString("未检测到后背，请检查后背供电和火线电缆"):QString("等待已选且协议已验证的后背连接…"));retryDiscovery();return;}
   if(!mirrorRoot.isEmpty()){
    const QStorageInfo mirrorSpace(mirrorRoot);
    if(!QFileInfo(mirrorRoot).isDir()||!mirrorSpace.isReady()||mirrorSpace.isReadOnly()||mirrorSpace.bytesAvailable()<512LL*1024*1024){
@@ -792,7 +849,13 @@ class Viewer : public QMainWindow {
   }
   outputDirectory=QDir(stagingRoot.isEmpty()?QDir(QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)).filePath("PhaseOne"):stagingRoot)
      .filePath("continuous-"+QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss-zzz")+QString("-%1-%2").arg(QCoreApplication::applicationPid()).arg(++listenNumber));
-  QStringList args{"listen","--device",d["device"].toString(),"--iso",QString::number(iso->currentData().toInt()),"--output",outputDirectory,"--frame-timeout","15"};
+  receivingEnhanced=enhancedBack(d);
+  QStringList args{"listen","--device",d["device"].toString(),"--output",outputDirectory,"--frame-timeout","15"};
+  if(receivingEnhanced)args<<"--expected-guid"<<expectedGuid<<"--expected-protocol"<<"enhanced";
+  else {
+   args<<"--iso"<<QString::number(iso->currentData().toInt());
+   if(d["capture_protocol"].toString()=="legacy")args<<"--expected-guid"<<expectedGuid<<"--expected-protocol"<<"legacy";
+  }
   bool delayValid=false;int rearmDelay=qEnvironmentVariableIntValue("PHASEONE_REARM_DELAY_MS",&delayValid);if(!delayValid||rearmDelay<0||rearmDelay>60000)rearmDelay=5000;args<<"--rearm-delay-ms"<<QString::number(rearmDelay);
   // Each invocation receives exactly one RAW. Keep the next transfer closed until JPEG/SD writes finish.
   args<<"--frames"<<"1";
@@ -808,18 +871,30 @@ class Viewer : public QMainWindow {
    else if(name=="calibration-download-progress"){status->setText(QString("正在读取工厂校准及缺陷列表：%1 / %2 字节").arg(object["received_bytes"].toInt()).arg(object["total_bytes"].toInt()));}
    else if(name=="calibration-ready"){status->setText("单机校准与缺陷列表已绑定；正在准备接收…");}
    else if(name=="calibration-error"){status->setText("单机校准读取失败；继续接收原始RAW，详情见日志");}
-   else if(name=="rearm_delay"){initialArmWaiting=object["initial_arm"].toBool();receiverArmed=false;frameReceiving=false;rearmDeadline.emplace(qMax(qint64(0),object["remaining_ms"].toVariant().toLongLong()));status->setText(receiveState());}
+   else if(name=="rearm_delay"){initialArmWaiting=receivingEnhanced?receivedFrames==0:object["initial_arm"].toBool();receiverArmed=false;frameReceiving=false;rearmDeadline.emplace(qMax(qint64(0),object["remaining_ms"].toVariant().toLongLong()));status->setText(receiveState());}
     else if(name=="receiving"){
      if(!receivingCaptureId&&!receiverStopping&&!closing)receivingCaptureId=captureLifecycle.begin();
      if(!frameReceiving)receivingRenderOptions=incomingRenderOptions();
      frameReceiving=true;status->setText(QString("正在接收第 %1 张 RAW").arg(receivedFrames+1));
     }
    else if(name=="frame_complete"){
+    const bool enhanced=object["capture_protocol"].toString()=="enhanced";
+    if(enhanced!=receivingEnhanced||(enhanced&&(!object["transport_complete"].toBool()||
+        !captureFile(object["frame_metadata"].toString(),outputDirectory,"enhanced-frame.json")||
+        !captureFile(object["iiq_file"].toString(),outputDirectory,"capture.IIQ")))){
+     const auto detail=object["iiq_error"].toString("未生成有效 IIQ 或收图协议不匹配");
+     if(!receivingCaptureId&&!receiverStopping&&!closing)receivingCaptureId=captureLifecycle.begin();
+     captureLifecycle.failed(receivingCaptureId,detail);
+     receivingCaptureId=0;
+     frameReceiving=false;receiverArmed=false;
+     failCapture("照片处理失败",detail+"；请检查接收缓存");
+     continue;
+    }
     singleArmedOnce=singleCapture;
     ++receivedFrames;playSound(SoundFeedback::Raw);
     initialArmWaiting=false;frameReceiving=false;receiverArmed=false;rearmDeadline.reset();
     frameCompletedByReceiver=true;
-    const QString meta=object["meta"].toString();
+    const QString meta=object[enhanced?"frame_metadata":"meta"].toString();
     QFile shot(meta);
     QJsonObject registers;
     if(shot.open(QIODevice::ReadOnly))
@@ -927,7 +1002,7 @@ class Viewer : public QMainWindow {
   captureFailure.clear();captureFailureDetail.clear();
   nextFramePending=false;
   watchRequested=true;
-  if(devices->currentData().toJsonObject()["supported"].toBool())prepareReceiver();
+  if(canReceive(devices->currentData().toJsonObject()))prepareReceiver();
   else refreshDevices();
   return true;
  }
@@ -971,6 +1046,13 @@ class Viewer : public QMainWindow {
  connect(capture,&QPushButton::clicked,this,[this]{beginCapture(false);});
 
  connect(load,&QPushButton::clicked,this,[this]{const auto p=chooseMetadata();if(!p.isEmpty())render(p);});connect(zoom,&QPushButton::clicked,this,[this]{if(fit)actualSize();else fitImage();});connect(cancel,&QPushButton::clicked,this,[this]{cancelOperation();});
+  enhancedRenderDeadline.setSingleShot(true);
+  connect(&enhancedRenderDeadline,&QTimer::timeout,this,[this]{
+   if(operation=="render"&&renderingEnhanced&&process.state()!=QProcess::NotRunning){
+    processReportedError="Enhanced 显影超时，原始数据已保留";
+    process.kill();
+   }
+  });
   connect(&process,&QProcess::readyReadStandardOutput,this,[this]{consume();});
   connect(&process,&QProcess::readyReadStandardError,this,[this]{
    const auto data=process.readAllStandardError();
@@ -978,6 +1060,7 @@ class Viewer : public QMainWindow {
    const auto s=QString::fromUtf8(data).trimmed();if(!s.isEmpty())append(s);
   });
  connect(&process,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error){if(error==QProcess::FailedToStart){
+  enhancedRenderDeadline.stop();
   const auto reason="无法启动程序："+process.errorString();
   if(watchRequested&&(operation=="probe"||operation=="iso"||operation=="recover"||operation=="recover-identity")){
    failArming(reason);
@@ -994,7 +1077,7 @@ class Viewer : public QMainWindow {
   });
  connect(&receiver,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,&Viewer::receiverFinished);
  connect(&receiver,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error){if(error==QProcess::FailedToStart){receiverArmed=false;if(closing)maybeClose();else if(watchRequested)failArming("无法启动接收进程："+receiver.errorString());}});
- connect(&process,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this](int code,QProcess::ExitStatus exit){consume(true);const QString finishedOp=operation;busy(false);if(closing){maybeClose();return;}
+ connect(&process,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this](int code,QProcess::ExitStatus exit){enhancedRenderDeadline.stop();consume(true);const QString finishedOp=operation;busy(false);if(closing){maybeClose();return;}
    if(finishedOp=="render"){
     const auto captureTime=lastRenderReport["iiq"].toObject()["jpeg_capture_time"].toObject();
     if(captureTime["status"]=="error"){
@@ -1017,7 +1100,7 @@ class Viewer : public QMainWindow {
     if(finishedOp=="mirror"){
       finishFrameDevelopment(false,"SD 卡副本保存失败，原始照片已保存到机内",webDetail);
     }
-     if(finishedOp=="render")finishFrameDevelopment(false,"RAW 已保存，可以重新显影",webDetail);
+     if(finishedOp=="render")finishFrameDevelopment(false,renderingEnhanced?"Enhanced 显影失败；原始数据保留在接收缓存":"RAW 已保存，可以重新显影",webDetail);
     if(finishedOp=="publish"){
       const auto error=QString::fromUtf8(remaining).trimmed();
       finishFrameDevelopment(false,(error.isEmpty()?QString("照片保存失败"):error)+"\n接收缓存："+outputDirectory,webDetail);
@@ -1025,6 +1108,13 @@ class Viewer : public QMainWindow {
     if(finishedOp=="render"&&mirrorRenderedFrame())return;
     advanceJobs();return;}
   if(finishedOp=="render"){
+   if(renderingEnhanced&&
+      (!captureFile(lastRenderReport["iiq"].toObject()["output"].toString(),outputDirectory,
+                    "capture-preview.IIQ")||
+       !captureFile(renderedPath,outputDirectory,"developed.jpg"))&&publishingFrame()){
+    finishFrameDevelopment(false,"Enhanced 显影输出缺失，原始数据已保留");
+    advanceJobs();return;
+   }
    if(publishingFrame()&&lastRenderReport["iiq"].toObject()["status"]!="saved"){
     publishFrame(lastRenderReport);advanceJobs();return;
    }
@@ -1043,6 +1133,20 @@ class Viewer : public QMainWindow {
      advanceJobs();return;
     }
     renderedPath=destination;
+   }else if(renderingEnhanced){
+    QImageReader reader(renderedPath);
+    reader.setAutoTransform(true);
+    const auto size=reader.size();
+    // Keep a decoded main-screen surface bounded for high-resolution backs.
+    // The stored JPEG and the album's independent full-resolution path remain unchanged.
+    if(size.isValid()&&qint64(size.width())*size.height()>32000000LL)
+     reader.setScaledSize(size.scaled(5600,5600,Qt::KeepAspectRatio));
+    developed=QPixmap::fromImage(reader.read());
+    if(developed.isNull()){
+     finishFrameDevelopment(false,"Enhanced JPEG 文件无法读取，原始数据已保留");
+     if(mirrorRenderedFrame())return;
+     advanceJobs();return;
+    }
    }else if(!developed.load(renderedPath)){
     finishFrameDevelopment(false,"JPEG 文件无法读取");
     if(mirrorRenderedFrame())return;
@@ -1099,6 +1203,7 @@ class Viewer : public QMainWindow {
        {"arm_failed",captureFailure=="预位失败"},
        {"failure_detail",captureFailureDetail},
        {"ready",receiverArmed},{"listening",watchRequested},{"frame_receiving",frameReceiving},
+       {"capture_available",canReceive(devices->currentData().toJsonObject())},
        {"single_armed_once",singleArmedOnce},
         {"photo_revision",QString::number(photoRevision)},
         {"capture",captureLifecycle.snapshot()},

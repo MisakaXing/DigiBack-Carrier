@@ -40,6 +40,40 @@ pub fn is_enhanced(device: &Device) -> bool {
         && device.capture_protocol == Some("enhanced")
 }
 
+/// Obtain the group-4 CSR from the actual unit when supplied. Never promote an
+/// unqualified cached/mapped EMCSR to a real configuration-ROM entry.
+fn capture_bases(device: &Device) -> Result<BTreeMap<u8, u64>> {
+    let mut bases: BTreeMap<_, _> = [("TSCSR", 0x78), ("ISCSR", 0x79), ("CSCSR", 0x7a)]
+        .into_iter()
+        .map(|(name, key)| Ok((key, device.base(name)?)))
+        .collect::<Result<_>>()?;
+    // Device discovery may have added a compatibility mapping. Resolve it
+    // again against the current capability word and the original ROM entries.
+    if let Some(enhanced_base) = device
+        .rom
+        .units
+        .iter()
+        .find(|unit| unit.specifier_id == Some(0xe058) && unit.model_id == device.model_id)
+        .and_then(|unit| unit.csr_bases.get("EMCSR"))
+    {
+        bases.insert(0x44, *enhanced_base);
+    }
+    for base in bases.values().copied().chain([device.base("DLACSR")?]) {
+        ensure!(base > 0 && base < (1u64 << 48) && base % 4 == 0, "invalid capture CSR base");
+    }
+    Ok(bases)
+}
+
+/// Discovery only. CS38 describes the sample container width, *not* a
+/// guaranteed renderable IIQ format. Session-time sensor/generation/stream and
+/// post-receipt IIB checks remain mandatory.
+pub fn check_ui_candidate(device: &Device, cap44: u32, cap48: u32, format: u32) -> Result<()> {
+    ensure!(is_enhanced(device) && device.model_id.is_some(), "not a recognized Enhanced Phase One unit");
+    enhanced::resolve_group4(&capture_bases(device)?, Capabilities { primary: cap44, secondary: cap48 })?;
+    decode_profile::sample_bytes_from_format(format).context("unrecognized CS38 sample width")?;
+    Ok(())
+}
+
 struct Session<'a, T> {
     io: &'a mut T,
     generation: u32,
@@ -454,6 +488,18 @@ fn transfer<T: Transport>(
     );
 
     let mut deadline = timeouts.shutter.map(|wait| Instant::now() + wait);
+    // Use the first accepted image packet as the host receipt time, not when
+    // save/IIQ encoding completes; retransmission can supply the first packet.
+    let mut captured_at = None;
+    let mut on_first_data = |packets_seen: usize| -> Result<()> {
+        if packets_seen != 0 && captured_at.is_none() {
+            let ms = u64::try_from(std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?.as_millis())?;
+            captured_at = Some(ms);
+            emit(json!({"event":"receiving","output":output,"capture_protocol":"enhanced","captured_at_unix_ms":ms}));
+        }
+        Ok(())
+    };
     let mut next_status = Instant::now();
     let mut last = None;
     let mut drain_deadline = None;
@@ -470,7 +516,7 @@ fn transfer<T: Transport>(
         )?;
         if first && packets.received > 0 {
             deadline.get_or_insert_with(|| Instant::now() + timeouts.readout);
-            emit(json!({"event":"receiving","output":output,"capture_protocol":"enhanced"}));
+            on_first_data(packets.received)?;
         }
         if last.is_none() && Instant::now() >= next_status {
             next_status = Instant::now() + Duration::from_millis(100);
@@ -545,6 +591,7 @@ fn transfer<T: Transport>(
                 &mut offset,
                 50,
             )?;
+            on_first_data(packets.received)?;
             ensure!(
                 packets.highest <= last_packet,
                 "retransmission supplied packet outside completed frame"
@@ -581,7 +628,9 @@ fn transfer<T: Transport>(
         "image counter unchanged and no pending photograph was reported before transfer"
     );
 
-    let metadata = json!({
+    let mut metadata = json!({
+        "captured_at_unix_ms":captured_at.context("no first Enhanced image packet")?,
+        "captured_at_source":"host receipt of first accepted image packet; not physical shutter edge",
         "capture_protocol":"enhanced", "model":device.model, "model_id":device.model_id,
         "provider":device.provider, "serial":device.serial, "guid":device.guid,
         "sensor_width":width, "sensor_height":height, "bytes_per_sample":sample_bytes,
@@ -591,6 +640,9 @@ fn transfer<T: Transport>(
         "image_info_format":scalar_tag(&tags, 0x10e), "requested_iso":iso,
         "calibration_applied":false, "hardware_validated":false,
     });
+    if let Ok(zone) = std::env::var("PHASEONE_EXIF_TIMEZONE") {
+        metadata["captured_at_timezone"] = json!(zone);
+    }
     Ok(CapturedFrame {
         packets,
         last_packet,
@@ -636,6 +688,9 @@ fn save_frame(mut frame: CapturedFrame, output: &Path) -> Result<Value> {
         None
     };
     let mut iiq_file = None;
+    if frame.tags.is_empty() {
+        frame.metadata["iiq_error"] = json!("no per-image IIB; transfer preserved without an IIQ");
+    }
     if !frame.tags.is_empty() {
         let name = "capture.IIQ";
         let iiq_result = (|| -> Result<()> {
@@ -657,10 +712,12 @@ fn save_frame(mut frame: CapturedFrame, output: &Path) -> Result<Value> {
     frame.metadata["iiq_file"] = json!(iiq_file);
     frame.metadata["renderable"] = json!(false);
     write_json(&output.join("enhanced-frame.json"), &frame.metadata)?;
+    let folder = output.canonicalize()?;
     Ok(
         json!({"event":"complete","capture_protocol":"enhanced","output":output,"transport_complete":true,
-             "frame_metadata":output.join("enhanced-frame.json"),"raw_file":sensor_file,
-             "iiq_file":iiq_file.map(|name|output.join(name)),"renderable":false}),
+             "frame_metadata":folder.join("enhanced-frame.json"),"raw_file":sensor_file,
+             "captured_at_unix_ms":frame.metadata["captured_at_unix_ms"],"iiq_error":frame.metadata["iiq_error"],
+             "iiq_file":iiq_file.map(|name|folder.join(name)),"renderable":false}),
     )
 }
 
@@ -711,21 +768,7 @@ fn capture_frame<T: Transport>(
         timeouts.readout >= Duration::from_secs(1) && timeouts.readout <= Duration::from_secs(900),
         "Enhanced timeout must be 1..900 seconds"
     );
-    let mut bases: BTreeMap<_, _> = [("TSCSR", 0x78), ("ISCSR", 0x79), ("CSCSR", 0x7a)]
-        .into_iter()
-        .map(|(name, key)| Ok((key, device.base(name)?)))
-        .collect::<Result<_>>()?;
-    // Device discovery may have added a compatibility mapping. Resolve it
-    // again against the current capability word and the original ROM entries.
-    if let Some(enhanced_base) = device
-        .rom
-        .units
-        .iter()
-        .find(|unit| unit.specifier_id == Some(0xe058) && unit.model_id == device.model_id)
-        .and_then(|unit| unit.csr_bases.get("EMCSR"))
-    {
-        bases.insert(0x44, *enhanced_base);
-    }
+    let bases = capture_bases(device)?;
     let mut session = Session {
         io,
         generation: device.generation,
@@ -797,7 +840,7 @@ pub fn listen<T: Transport>(
         let start = Instant::now();
         if !rearm_delay.is_zero() {
             emit(
-                json!({"event":"rearm_delay","continuous":true,"after_sequence":frames,
+                json!({"event":"rearm_delay","continuous":true,"after_sequence":frames,"initial_arm":frames==0,
                 "capture_protocol":"enhanced","remaining_ms":rearm_delay.as_millis() as u64}),
             );
         }
@@ -911,6 +954,7 @@ mod tests {
         lost_second: bool,
         resent: bool,
         reset_on_image: bool,
+        no_iib: bool,
         info_pending: bool,
     }
 
@@ -935,7 +979,7 @@ mod tests {
                 a if a == CS + 0x6c => Ok(0x02001000),
                 a if a == CS + 0x60 => Ok(if self.taken > 0 { 31 } else { 30 }),
                 a if a == EM + 8 => Ok(if self.taken > 0 { 0x1030 } else { 0 }),
-                a if a == EM + 0x10 => Ok(iib().len() as u32),
+                a if a == EM + 0x10 => Ok(if self.no_iib { 0 } else { iib().len() as u32 }),
                 a if a == EM + 0x18 => Ok(2),
                 a if a == TS + 8 || a == TS || a == TS + 0x14 || a == DLA + 0x18 => Ok(0),
                 a => bail!("unexpected read {a:#x}"),
@@ -1030,6 +1074,50 @@ mod tests {
         device
     }
 
+    #[test]
+    fn ui_candidate_uses_live_capabilities_not_a_model_name() {
+        let mut d = back();
+        d.model = "unfamiliar display label".into();
+        let (pri, sec) = (1 << 23, (1 << 8) | (1 << 7));
+        assert!(check_ui_candidate(&d, pri, sec, 0x4000).is_ok());
+        assert!(!d.supported, "never broaden the legacy hardware support flag");
+        for (c44, c48, cs38) in [(0,sec,0x4000), (pri,1 << 7,0x4000),
+                                  (pri,1 << 8,0x4000), (pri,sec,0x4040), (pri,sec,0)] {
+            assert!(check_ui_candidate(&d,c44,c48,cs38).is_err());
+        }
+        d.provider="leaf-sbp2".into();
+        assert!(check_ui_candidate(&d,pri,sec,0x4000).is_err());
+        d.provider="phase-one-csr".into();
+        d.csr_bases.remove("DLACSR");
+        assert!(check_ui_candidate(&d,pri,sec,0x4000).is_err());
+    }
+
+    #[test]
+    fn no_iib_does_not_make_or_publish_a_spurious_raw_or_iiq() {
+        let folder = output();
+        let mut io = Mock { no_iib:true, ..Default::default() };
+        let result = capture(&mut io, &back(), None, &folder, Duration::from_secs(2), |_| {}).unwrap();
+        assert_eq!(result["transport_complete"], true);
+        assert_eq!(result["renderable"], false);
+        assert!(result["iiq_file"].is_null() && result["raw_file"].is_null());
+        assert!(result["iiq_error"].as_str().unwrap().contains("no per-image IIB"));
+        assert!(result["captured_at_unix_ms"].as_u64().unwrap() > 0);
+        assert!(folder.join("enhanced-image.bin").is_file());
+        assert!(!folder.join("capture.IIQ").exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn recovery_rejects_live_enhanced_mode_even_with_a_legacy_model_id() {
+        let mut d = back();
+        d.model_id = Some(0x50);
+        d.capture_protocol = None; // Identity-only discovery deliberately omits it.
+        let mut io = Mock::default();
+        assert!(crate::device::check_recovery_protocol(&mut io, &d, &d.guid)
+            .unwrap_err().to_string().contains("Enhanced"));
+        assert!(io.actions.is_empty());
+    }
+
     fn output() -> std::path::PathBuf {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         std::env::temp_dir().join(format!(
@@ -1057,6 +1145,16 @@ mod tests {
         assert_eq!(result["renderable"], false);
         assert_eq!(events[0]["event"], "armed");
         assert_eq!(events[1]["event"], "receiving");
+        let receipt = events[1]["captured_at_unix_ms"].as_u64().unwrap();
+        assert!(receipt > 0);
+        assert_eq!(result["captured_at_unix_ms"], receipt);
+        let meta_path = Path::new(result["frame_metadata"].as_str().unwrap());
+        assert!(meta_path.is_absolute());
+        let meta: Value = serde_json::from_slice(&fs::read(meta_path).unwrap()).unwrap();
+        assert_eq!(meta["captured_at_unix_ms"], receipt);
+        assert_eq!(meta["sensor_width"], 64);
+        assert_eq!(meta["sensor_height"], 32);
+        assert!(result["iiq_error"].is_null());
         assert_eq!(fs::read(output.join("image-info.bin")).unwrap(), iib());
         assert_eq!(
             &fs::read(output.join("capture.IIQ")).unwrap()[..4],

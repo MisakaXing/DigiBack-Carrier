@@ -227,7 +227,9 @@ inline QByteArray app1(QSize size, int dpmX, int dpmY, const QJsonObject &meta,
     if (!capture.offset.isEmpty()) {
         exif.push_back(asciiEntry(0x9011, capture.offset));
         exif.push_back(asciiEntry(0x9291, capture.subseconds));
-        const QByteArray source=QByteArray("ASCII\0\0\0",8)+"Capture timestamp assigned from host transfer completion.";
+        const QByteArray source=QByteArray("ASCII\0\0\0",8)+(meta["capture_protocol"]=="enhanced"
+            ? "Capture timestamp assigned from host receipt of first image data."
+            : "Capture timestamp assigned from host transfer completion.");
         exif.push_back({0x9286, 7, quint32(source.size()), source});
     }
 
@@ -336,8 +338,12 @@ inline bool save(const QImage &image, const QString &path, const QJsonObject &me
     const double ms = meta["captured_at_unix_ms"].toDouble();
     const auto utc = Detail::captureUtc(ms);
     auto capture = ms > 0 && utc.isValid() ? Detail::captureTime(utc) : Detail::CaptureTime{};
-    if (!capture.civil.isEmpty())
-        capture.offset = "+00:00";
+    if (!capture.civil.isEmpty()) {
+        if (meta["capture_protocol"]=="enhanced") {
+            const QTimeZone zone(meta["captured_at_timezone"].toString().toUtf8());
+            if(zone.isValid())capture=Detail::captureTime(utc.toTimeZone(zone));
+        } else capture.offset = "+00:00";
+    }
     const auto exif = Detail::app1(image.size(), image.dotsPerMeterX(), image.dotsPerMeterY(), meta, capture);
     if (exif.isEmpty()) {
         error = "EXIF APP1 exceeds JPEG segment size";
