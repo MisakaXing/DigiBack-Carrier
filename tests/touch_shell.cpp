@@ -1799,6 +1799,16 @@ if(thermalProtectionTest){
 }
 root=createTouchShell(c);root->resize(1920,1080);
 if(updateUiTest&&app.arguments().contains("--compact"))root->resize(1280,720);
+QWidget updateNativeOwner;
+if(updateUiTest){
+    // Match Viewer::setCentralWidget(shell), not a standalone themed window:
+    // rollback dialogs parent window() but must source styles from the Shell.
+    updateNativeOwner.setObjectName("unstyledViewerFixture");
+    updateNativeOwner.resize(root->size());
+    root->setParent(&updateNativeOwner);
+    root->setGeometry(updateNativeOwner.rect());
+    updateNativeOwner.show();
+}
 if(batteryProtectionTest.isEmpty())root->show();
  wait(100);check(root->cursor().shape()==Qt::BlankCursor,"cursor hidden");
   if(albumOnly||albumTouch||gpuSweep){
@@ -1833,6 +1843,8 @@ if(updateUiTest){
     check(active&&previous&&rollback&&scan&&list,"find real update page controls");
     checkEventually([&]{return active->text().contains("09-38")&&previous->text().contains("09-37")&&scan->isEnabled();},"host-state and SD ready");
     shot(root,"home");hits(scan);hits(rollback);touchTap(rollback,rollback->rect().center());wait(180);auto *dlg=QApplication::activeModalWidget();check(dlg,"rollback review sheet opened");
+    check(dlg->parentWidget()==&updateNativeOwner&&updateNativeOwner.styleSheet().isEmpty(),"rollback dialog owned by unstyled outer window");
+    check(dlg->property("lightTheme")==root->property("lightTheme")&&!dlg->styleSheet().isEmpty(),"rollback explicitly sources Shell theme");
     const bool narrow=root->width()<=1400;
     auto verifyText=[&](const char *id,int px){
         auto *label=dlg->findChild<QLabel*>(id);

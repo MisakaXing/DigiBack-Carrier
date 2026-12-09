@@ -217,6 +217,16 @@ public:
                     executing=true;button->setEnabled(false);d->loading("正在回滚并检查软件，请勿关机…");
                     job.start("/usr/bin/python3",{"-I","-B",entry,"apply-rollback",from,to});
                 });
+            // Production nests the themed Shell inside the unstyled Viewer.
+            // Keep the Viewer as the owner for modality/geometry, but explicitly
+            // inherit presentation from the Shell that actually opened this sheet.
+            confirmation->setProperty("lightTheme",TouchSettings::lightTheme(this));
+            for(auto *source=static_cast<QWidget*>(this);source;source=source->parentWidget()){
+                if(source->property("lightTheme").isValid()&&!source->styleSheet().isEmpty()){
+                    confirmation->setStyleSheet(source->styleSheet());
+                    break;
+                }
+            }
             confirmation->open();
         });
     }
