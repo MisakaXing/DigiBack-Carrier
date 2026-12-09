@@ -1455,8 +1455,28 @@ if override.is_file():
     sys.exit(0)
 connected = not Path(__file__).with_name("battery-unplugged").exists()
 if sys.argv[1:2] == ["--factory-reset-device-power"]:
-    if Path(__file__).with_name("deny-device-power-reset").exists():
-        print(json.dumps({"error":"fixture: reset refused"}));sys.exit(1)
+    import os, importlib.util
+    if os.environ.get("PHASEONE_FACTORY_POWER_RESET_TEST"):
+        root = Path(__file__).resolve().parent
+        assert (root/"reset-fixture-owned").read_text() == "fixture"
+        spec = importlib.util.spec_from_file_location("isolated_power",
+            os.environ["PHASEONE_TEST_REAL_BATTERY_HELPER"])
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        helper.VOLTAGE_CALIBRATION = root/"legacy-cal.json"
+        helper.CHARGE_PROFILE = root/"legacy-charge.json"
+        helper.DEVICE_POWER_CONFIG = root/"device-power.json"
+        helper.SOC_STATE = root/"synthetic-soc.json"
+        helper.CHIP_ID = root/"synthetic-chip-id"
+        def forbidden(*args, **kwargs):
+            raise AssertionError("UI reset fixture attempted hardware I/O")
+        helper.transfer = forbidden
+        if (root/"deny-device-power-reset").exists():
+            helper.calibration_identity = lambda: None
+        try:
+            assert helper.reset_device_power_config()["reset"] is True
+        except Exception as e:
+            print(json.dumps({"error":str(e)}));sys.exit(1)
     Path(__file__).with_name("device-power-reset").touch()
     print(json.dumps({"reset":True}))
     sys.exit(0)
@@ -1808,18 +1828,31 @@ if(qEnvironmentVariableIsSet("PHASEONE_FACTORY_POWER_RESET_TEST")){
     auto *reset=visibleButton(root,"恢复出厂设置");
     prefs.setValue("readySound",true);prefs.sync();
     const auto marker=photos.filePath("device-power-reset");
+    qputenv("PHASEONE_TEST_REAL_BATTERY_HELPER",QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir()
+        .absoluteFilePath("../modules/appliance/battery_adc.py").toUtf8());
+    writeTemperatureFile(photos.filePath("reset-fixture-owned"),"fixture");
+    writeTemperatureFile(photos.filePath("synthetic-chip-id"),"123456789abcdeffedcba01234567890");
+    const auto oldCal=photos.filePath("legacy-cal.json");
+    writeTemperatureFile(oldCal,R"({"reference_millivolts":12000,"adc_millivolts":12050})");
+    const auto host=photos.filePath("device-power.json");
     reset->click();answer("取消");wait(70);
-    check(!QFileInfo::exists(marker)&&resetCalls==0&&prefs.value("readySound").toBool(),"cancel keeps calibration and preferences");
+    check(!QFileInfo::exists(marker)&&!QFileInfo::exists(host)&&QFileInfo::exists(oldCal)&&resetCalls==0&&prefs.value("readySound").toBool(),"cancel keeps calibration and preferences");
     const auto deny=photos.filePath("deny-device-power-reset");writeTemperatureFile(deny,{});
     reset->click();answer("恢复设置");
     checkEventually([&]{return mark()==3;},"helper failure shows reset failure");
-    check(!QFileInfo::exists(marker)&&resetCalls==0&&restartCalls==0&&prefs.value("readySound").toBool(),"failed calibration reset preserves preferences and does not restart");
+    check(!QFileInfo::exists(marker)&&!QFileInfo::exists(host)&&QFileInfo::exists(oldCal)&&resetCalls==0&&restartCalls==0&&prefs.value("readySound").toBool(),"failed calibration reset preserves preferences and does not restart");
     answer("完成");check(QFile::remove(deny),"remove reset failure fixture");
     reset->click();answer("恢复设置");
     checkEventually([&]{return mark()==2;},"successful calibration reset reports success");
     prefs.sync();
     check(QFileInfo::exists(marker)&&resetCalls==1&&restartCalls==0&&!prefs.contains("readySound")&&
         QFileInfo::exists(photoStem+".jpg"),"success retains photo, calls power service, clears preference");
+    QFile hostFile(host);
+    check(hostFile.open(QIODevice::ReadOnly),"open newly regenerated power file");
+    const auto restored=QJsonDocument::fromJson(hostFile.readAll()).object();
+    check(!QFileInfo::exists(oldCal)&&restored.value("device_serial").toString().size()==10&&
+        restored.value("measurement").isNull()&&restored.value("charge_profile").isNull(),
+        "production reset entry retires old calibration and creates a fresh local config");
     answer("完成");check(restartCalls==1,"restart only on acknowledgement");
     delete root;return 0;
 }
