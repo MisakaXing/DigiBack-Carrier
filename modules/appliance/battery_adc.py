@@ -1,5 +1,7 @@
 """Battery voltage, charge state and negotiated input on the R414."""
 import json
+import hashlib
+import stat
 import fcntl
 import math
 import os
@@ -18,6 +20,7 @@ ADC_AVERAGING_MASK = ADC_AVG | 0x04  # Include the transient ADC_AVG_INIT bit.
 CHARGER_INPUT_MASK = 0x07  # REG1B reports VAC2, VAC1 and VBUS presence.
 UNPLUGGED_DISCHARGE_THRESHOLD_MA = -150
 CHARGE_PROFILE = Path("/etc/phaseone/bq25792-charge.json")
+CHIP_ID = Path("/sys/module/rockchip_cpuinfo/parameters/id")
 VOLTAGE_CALIBRATION = Path("/etc/phaseone/battery-voltage-calibration.json")
 SOC_STATE = Path("/run/phaseone-battery-soc.json")
 ADC_STATE = Path("/run/phaseone-battery-adc.json")
@@ -305,12 +308,101 @@ def calibration_factor(reference, raw):
     return factor
 
 
-def load_voltage_calibration():
+def calibration_identity():
+    # Same chip and base36 encoding as "About this device". The full silicon ID
+    # fingerprint also prevents a truncated display-serial collision.
     try:
-        profile = json.loads(VOLTAGE_CALIBRATION.read_text())
-        return calibration_factor(profile["reference_millivolts"], profile["adc_millivolts"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return 1.0
+        chip = CHIP_ID.read_text(encoding="ascii").strip("\x00 \t\r\n").lower()
+    except (OSError, UnicodeError):
+        return None
+    if len(chip) != 32 or any(c not in "0123456789abcdef" for c in chip):
+        return None
+    n = int(chip, 16)
+    if n in (0, (1 << 128) - 1):
+        return None
+    serial = ""
+    while n:
+        n, digit = divmod(n, 36)
+        serial = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"[digit] + serial
+    if len(serial) < 10:
+        return None
+    return serial[-10:], hashlib.sha256(chip.encode("ascii")).hexdigest()
+
+
+def _read_calibration():
+    fd = os.open(VOLTAGE_CALIBRATION, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        st = os.fstat(stream.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o022 or st.st_uid != os.geteuid():
+            raise ValueError("校准配置权限无效")
+        data = stream.read(4097)
+        if len(data) > 4096:
+            raise ValueError("校准配置过大")
+    return data
+
+
+def load_voltage_calibration_pair():
+    """Return a validated (physical mV, ADC mV) pair only for this board."""
+    try:
+        identity = calibration_identity()
+        if not identity:
+            return None
+        profile = json.loads(_read_calibration())
+        if (type(profile["schema"]) is not int or profile["schema"] != 2
+                or (profile["device_serial"], profile["chip_id_sha256"]) != identity):
+            return None
+        pair = profile["reference_millivolts"], profile["adc_millivolts"]
+        calibration_factor(*pair)
+        return pair
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def load_voltage_calibration():
+    pair = load_voltage_calibration_pair()
+    return calibration_factor(*pair) if pair else 1.0
+
+
+def _save_calibration(reference, raw, identity, before_replace):
+    factor = calibration_factor(reference, raw)
+    profile = {"schema": 2, "device_serial": identity[0], "chip_id_sha256": identity[1],
+               "reference_millivolts": reference, "adc_millivolts": raw}
+    with tempfile.NamedTemporaryFile(mode="w", dir=VOLTAGE_CALIBRATION.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(profile, stream)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            before_replace()
+            os.replace(temporary, VOLTAGE_CALIBRATION)
+            parent = os.open(VOLTAGE_CALIBRATION.parent, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return dict(profile, voltage_calibration_factor=factor)
+
+
+def bind_legacy_calibration(expected_serial, expected_chip_sha256, expected_file_sha256):
+    # Explicit maintenance command under the same lock as Qt calibration.
+    # Never auto-claim unsigned data from another machine or a copied image.
+    identity = calibration_identity()
+    if not identity or identity != (expected_serial, expected_chip_sha256):
+        raise ValueError("本机身份与迁移记录不匹配")
+    def verify_source():
+        data = _read_calibration()
+        if hashlib.sha256(data).hexdigest() != expected_file_sha256:
+            raise ValueError("原校准文件与迁移记录不匹配")
+        return data
+    data = verify_source()
+    record = json.loads(data)
+    if not isinstance(record, dict) or set(record) != {"reference_millivolts", "adc_millivolts"}:
+        raise ValueError("不是未绑定的旧版校准文件")
+    return _save_calibration(record["reference_millivolts"], record["adc_millivolts"],
+                             identity, verify_source)
 
 
 def require_battery_power():
@@ -326,20 +418,10 @@ def calibrate_voltage(reference):
     if disabled & 0x10:
         transfer("w2@0x6b", "0x2f", hex(disabled & ~0x10))
     raw = battery_voltage(fresh=True)
-    factor = calibration_factor(reference, raw)
-    profile = {"reference_millivolts": reference, "adc_millivolts": raw}
-    with tempfile.NamedTemporaryFile(mode="w", dir=VOLTAGE_CALIBRATION.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            json.dump(profile, stream)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-            require_battery_power()
-            os.replace(temporary, VOLTAGE_CALIBRATION)
-        finally:
-            temporary.unlink(missing_ok=True)
-    return dict(profile, voltage_calibration_factor=factor)
+    identity = calibration_identity()
+    if not identity:
+        raise RuntimeError("无法核实本机序列号；未保存校准")
+    return _save_calibration(reference, raw, identity, require_battery_power)
 
 
 def battery_measurements(present, *, fresh=False):
@@ -626,6 +708,8 @@ if __name__ == "__main__":
                 print(json.dumps(configure()))
             elif args == ["--startup"]:
                 print(json.dumps(sample(startup=True), ensure_ascii=False))
+            elif len(args) == 4 and args[0] == "--bind-legacy-calibration":
+                print(json.dumps(bind_legacy_calibration(*args[1:]), ensure_ascii=False))
             elif len(args) == 2 and args[0] == "--calibrate-voltage":
                 print(json.dumps(calibrate_voltage(int(args[1])), ensure_ascii=False))
             elif args:

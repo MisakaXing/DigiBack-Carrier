@@ -1,4 +1,6 @@
 import json
+import hashlib
+import importlib.util
 import subprocess
 import sys
 import unittest
@@ -15,6 +17,11 @@ class BatteryTelemetryTest(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.profile = Path(directory.name) / "calibration.json"
+        self.chip = self.profile.with_name("fixture-chip-id")
+        self.chip.write_text("123456789ABCDEFFEDCBA01234567890\n")
+        replacement = patch.object(adc, "CHIP_ID", self.chip)
+        replacement.start()
+        self.addCleanup(replacement.stop)
         self.soc = self.profile.with_name("soc.json")
         self.adc_state = self.profile.with_name("adc.json")
         replacement = patch.object(adc, "VOLTAGE_CALIBRATION", self.profile)
@@ -361,6 +368,67 @@ class BatteryTelemetryTest(unittest.TestCase):
         self.assertEqual((state["adc_millivolts"], state["millivolts"]), (12558, 12470))
         self.assertAlmostEqual(state["voltage_calibration_factor"], adc.load_voltage_calibration())
 
+    def test_device_identity_matches_about_service(self):
+        spec = importlib.util.spec_from_file_location("about_calibration_test",
+            Path(adc.__file__).with_name("settings-service.py"))
+        about = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(about)
+        with patch.object(about, "CHIP_ID", self.chip):
+            self.assertEqual(adc.calibration_identity()[0], about.device_serial())
+            for invalid in ("", "GG", "0"*32, "f"*32, "0"*31 + "1"):
+                self.chip.write_text(invalid)
+                self.assertIsNone(adc.calibration_identity())
+                self.assertIsNone(about.device_serial())
+
+    def test_new_install_unbound_foreign_invalid_calibration_never_applied(self):
+        self.assertEqual(adc.load_voltage_calibration(), 1.)
+        self.assertFalse(self.profile.exists())
+        legacy = {"reference_millivolts": 12100, "adc_millivolts": 12201}
+        self.profile.write_text(json.dumps(legacy))
+        self.assertEqual(adc.load_voltage_calibration(), 1.)
+        serial, chip_hash = adc.calibration_identity()
+        good = dict(legacy, schema=2, device_serial=serial, chip_id_sha256=chip_hash)
+        for change in ({"device_serial":"ABCDEFGHIJ"}, {"chip_id_sha256":"f"*64},
+                       {"schema":1},{"schema":2.0},{"reference_millivolts":False},
+                       {"adc_millivolts":8000},{"adc_millivolts":None}):
+            self.profile.write_text(json.dumps(dict(good, **change)))
+            self.assertIsNone(adc.load_voltage_calibration_pair())
+            self.assertEqual(adc.load_voltage_calibration(), 1.0)
+        self.profile.write_text(json.dumps(good))
+        self.assertEqual(adc.load_voltage_calibration_pair(), (12100, 12201))
+        self.chip.unlink()
+        self.assertEqual(adc.load_voltage_calibration(), 1.0)
+        self.assertEqual(json.loads(self.profile.read_text()), good)
+
+    def test_explicit_migration_preserves_exact_pair_and_rejects_rebinding(self):
+        legacy = b'{"adc_millivolts": 12201,"reference_millivolts": 12100}\n'
+        self.profile.write_bytes(legacy)
+        digest = hashlib.sha256(legacy).hexdigest()
+        serial, chip_hash = adc.calibration_identity()
+        for args in [("BAD", chip_hash, digest), (serial, "0"*64, digest), (serial, chip_hash, "a"*64)]:
+            with self.assertRaises(ValueError):
+                adc.bind_legacy_calibration(*args)
+            self.assertEqual(self.profile.read_bytes(), legacy)
+        with patch.object(adc, "transfer", side_effect=AssertionError("migration must not access I2C")):
+            result = adc.bind_legacy_calibration(serial, chip_hash, digest)
+        self.assertEqual((result["reference_millivolts"], result["adc_millivolts"]), (12100, 12201))
+        self.assertEqual(adc.load_voltage_calibration_pair(), (12100,12201))
+        migrated = self.profile.read_bytes()
+        with self.assertRaises(ValueError):
+            adc.bind_legacy_calibration(serial, chip_hash, hashlib.sha256(migrated).hexdigest())
+        self.assertEqual(self.profile.read_bytes(), migrated)
+
+    def test_update_engines_exclude_local_calibration(self):
+        base = Path(adc.__file__).resolve().parents[1] / "updater"
+        for source in (base / "phaseone_update.py", base / "v2" / "engine.py"):
+            spec = importlib.util.spec_from_file_location("test_engine", source)
+            engine = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(engine)
+            for path in (str(adc.VOLTAGE_CALIBRATION), "/etc/phaseone/battery-voltage-calibration.json",
+                         "etc/phaseone/battery-voltage-calibration.json", "share/../../etc/phaseone/battery-voltage-calibration.json"):
+                with self.assertRaises(engine.UpdateError):
+                    engine.relative(path)
+
     def test_calibration_blocks_any_input_and_rechecks_before_save(self):
         self.profile.write_text('{"reference_millivolts":12470,"adc_millivolts":12558}')
         original = self.profile.read_bytes()
@@ -377,7 +445,7 @@ class BatteryTelemetryTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "5%"):
                     adc.calibrate_voltage(11000)
         self.assertEqual(self.profile.read_bytes(), original)
-        self.assertEqual(list(self.profile.parent.iterdir()), [self.profile])
+        self.assertEqual(set(self.profile.parent.iterdir()), {self.profile, self.chip})
 
     def test_fresh_voltage_converts_before_reading_and_restores_adc(self):
         with patch.object(adc, "read", side_effect=[0x88, 0x40, 12558]) as read, \
