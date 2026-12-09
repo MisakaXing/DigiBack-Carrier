@@ -2,14 +2,14 @@
 #include <cassert>
 int main() {
     BatteryTelemetryDebounce poll;
-    assert(poll.unavailable()); // No successful reading to retain.
+    assert(poll.unavailable());
     poll.success();
-    assert(!poll.unavailable());
-    assert(!poll.unavailable());
-    poll.success();
-    assert(!poll.unavailable());
-    assert(!poll.unavailable());
+    for(int i=0;i<4;++i) assert(!poll.unavailable());
     assert(poll.unavailable());
     poll.success();
     assert(!poll.unavailable());
+    BatteryRuntime clock;
+    clock.update(80,5,true,false,0);
+    assert(!clock.expired(19999));
+    assert(clock.expired(20000));
 }

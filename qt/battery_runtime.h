@@ -12,6 +12,15 @@ struct BatteryRuntimeReading {
     std::optional<int> minutes;
 };
 
+// Count failed samples, not clock ticks (a single helper timeout is one failure).
+struct BatteryTelemetryDebounce {
+    static constexpr std::int64_t maxAgeMs=20'000;
+    int failures=0;
+    bool known=false;
+    void success(){failures=0;known=true;}
+    bool unavailable(){return !known||++failures>=5;}
+};
+
 class BatteryRuntime {
     static constexpr double capacityWh = 26.64;
     static constexpr double outletExitWatts = 0.5;
@@ -29,6 +38,11 @@ class BatteryRuntime {
     std::int64_t lastSampleMs = 0;
     std::int64_t lastRefreshMs = 0;
     std::optional<int> displayedMinutes;
+    std::optional<bool> lastConnected;
+    int missingPowerSamples=0;
+    int missingEstimateSamples=0;
+    bool hadGap=false;
+    std::int64_t chargingObservedMs=0;
 
     static std::uint64_t elapsedMs(std::int64_t nowMs, std::int64_t thenMs) {
         return static_cast<std::uint64_t>(nowMs) - static_cast<std::uint64_t>(thenMs);
@@ -36,21 +50,24 @@ class BatteryRuntime {
 
     void updateEstimate(double percent, double watts, std::int64_t nowMs) {
         const bool hasBaseline = filteredWatts > 0;
-        const bool significantChange = hasBaseline &&
+        const bool significantChange = flow!=BatteryFlow::Charging && hasBaseline &&
             (watts > std::fma(0.2, filteredWatts, filteredWatts) ||
              watts < std::fma(-0.2, filteredWatts, filteredWatts));
         if (!hasBaseline) firstSampleMs = nowMs;
         if (!hasBaseline || significantChange) {
             filteredWatts = watts;
         } else {
-            const auto sampleGapMs = static_cast<double>(elapsedMs(nowMs, lastSampleMs));
+            const auto realGap = elapsedMs(nowMs,lastSampleMs);
+            const auto effectiveGap = flow==BatteryFlow::Charging ? std::min<std::uint64_t>(realGap,hadGap?2'000:5'000) : realGap;
+            if(flow==BatteryFlow::Charging&&!hadGap)chargingObservedMs+=effectiveGap;
+            const auto sampleGapMs = static_cast<double>(effectiveGap);
             const double weight = -std::expm1(-sampleGapMs / powerTimeConstantMs);
             filteredWatts += (watts - filteredWatts) * weight;
         }
         lastSampleMs = nowMs;
 
         if (!significantChange) {
-            if (!displayedMinutes && elapsedMs(nowMs, firstSampleMs) < warmupMs) return;
+            if (!displayedMinutes && (flow==BatteryFlow::Charging ? chargingObservedMs : elapsedMs(nowMs, firstSampleMs)) < warmupMs) return;
             if (displayedMinutes && elapsedMs(nowMs, lastRefreshMs) < refreshMs) return;
         }
 
@@ -71,34 +88,41 @@ class BatteryRuntime {
         lastRefreshMs = nowMs;
     }
 
+    void clearEstimate(){
+        filteredWatts=0;
+        displayedMinutes.reset();
+        chargingObservedMs=0;
+    }
+
 public:
     static constexpr double minimumDischargeWatts = 0.2;
 
     void reset() { *this = {}; }
 
-    BatteryRuntimeReading update(double stateOfCharge, std::optional<double> netWatts,
-                                 bool connected, bool full, std::int64_t nowMs) {
-        const bool freshFlow = elapsedMs(nowMs, lastFlowSampleMs) <= staleMs;
-        // A gap can hide Outlet, but only a strong reading or unplugging can leave it.
-        if ((!connected && flow != BatteryFlow::Discharging) ||
-            (!freshFlow && flow != BatteryFlow::Outlet)) {
-            reset();
-        }
-        if (filteredWatts > 0 && elapsedMs(nowMs, lastSampleMs) > staleMs) {
-            filteredWatts = 0;
-            displayedMinutes.reset();
-        }
+    bool expired(std::int64_t nowMs) const {
+        if(flow==BatteryFlow::Unknown)return false;
+        const auto age=elapsedMs(nowMs,lastFlowSampleMs);
+        return age>=BatteryTelemetryDebounce::maxAgeMs ||
+            (flow==BatteryFlow::Discharging&&age>staleMs);
+    }
 
+    BatteryRuntimeReading update(double stateOfCharge, std::optional<double> netWatts,
+                                 bool connected, bool full, std::int64_t nowMs, bool countGap=true) {
+        if(filteredWatts>0&&elapsedMs(nowMs,lastSampleMs)>=BatteryTelemetryDebounce::maxAgeMs)
+            clearEstimate();
         const bool validWatts = netWatts && std::isfinite(*netWatts);
         const double signedWatts = validWatts ? *netWatts : 0;
         const bool discharging = signedWatts < -minimumDischargeWatts;
-        const bool outletFromFull = connected && full && !discharging &&
-            (validWatts || flow != BatteryFlow::Discharging);
-        // Unplugged positive and quiet samples are gaps in the discharge readings.
-        if (!outletFromFull && (!validWatts || (!connected && !discharging))) {
-            const BatteryFlow reportedFlow = freshFlow ? flow : BatteryFlow::Unknown;
-            return {reportedFlow, displayedMinutes};
+        if((lastConnected&&*lastConnected!=connected)||expired(nowMs))reset();
+        lastConnected=connected;
+        const bool outletFromFull=connected&&full&&!discharging;
+        if(!outletFromFull&&(!validWatts||(!connected&&!discharging))){
+            if(countGap&&++missingPowerSamples>=5)reset();
+            if(countGap&&++missingEstimateSamples>=5)clearEstimate();
+            hadGap=true;
+            return {flow,displayedMinutes};
         }
+        missingPowerSamples=0;
 
         const double watts = std::abs(signedWatts);
         BatteryFlow nextFlow = discharging ? BatteryFlow::Discharging : BatteryFlow::Charging;
@@ -110,22 +134,20 @@ public:
         }
 
         if (nextFlow != flow) reset();
+        lastConnected=connected;
         flow = nextFlow;
         lastWatts = watts;
         lastFlowSampleMs = nowMs;
 
         if (flow != BatteryFlow::Outlet && stateOfCharge >= 0 && stateOfCharge <= 100) {
+            missingEstimateSamples=0;
             const double percent = flow == BatteryFlow::Charging ? 100 - stateOfCharge : stateOfCharge;
             updateEstimate(percent, watts, nowMs);
+            hadGap=false;
+        }else if(flow!=BatteryFlow::Outlet){
+            if(countGap&&++missingEstimateSamples>=5)clearEstimate();
+            hadGap=true;
         }
         return {flow, displayedMinutes};
     }
-};
-
-// Count failed samples, not clock ticks (a single helper timeout is one failure).
-struct BatteryTelemetryDebounce {
-    int failures=0;
-    bool known=false;
-    void success(){failures=0;known=true;}
-    bool unavailable(){return !known||++failures>=3;}
 };

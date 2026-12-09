@@ -113,7 +113,27 @@ static void checkBatteryRuntimeEstimate(){
     auto reading=battery.update(80,5,true,false,106'000);
     check(reading.flow==BatteryFlow::Charging&&!reading.minutes,"direction changes start with a clean estimate");
     reading=battery.update(80,8,true,false,108'000);
-    check(reading.flow==BatteryFlow::Charging&&reading.minutes==40,"charging estimates use the energy needed to reach full");
+    check(reading.flow==BatteryFlow::Charging&&!reading.minutes,"one large spike cannot bypass charging warmup");
+    BatteryRuntime charge;
+    for(int i=0;i<=10;++i)reading=charge.update(80,5,true,false,i*2000);
+    check(reading.minutes==60,"charging estimates use remaining energy");
+    for(int i=1;i<=4;++i)
+        check(charge.update(80,std::nullopt,true,false,20000+i*2000).minutes==60,"four partial readings retain ETA");
+    check(!charge.update(80,std::nullopt,true,false,30000).minutes,"fifth partial clears ETA");
+    for(int i=0;i<=10;++i)reading=charge.update(80,5,true,false,32000+i*2000);
+    check(charge.update(80,10,true,false,54000).minutes==60,"isolated charging spike is smoothed");
+    check(!charge.update(80,std::nullopt,false,false,55000).minutes,"unplug invalidates charging estimate");
+    check(!charge.update(80,5,true,false,56000).minutes,"replug starts clean");
+    check(charge.update(100,std::nullopt,true,true,58000).flow==BatteryFlow::Outlet,"verified full ends ETA immediately");
+    for(int i=0;i<=10;++i)reading=charge.update(80,5,true,false,60000+i*2000);
+    for(int i=1;i<=4;++i)
+        check(charge.update(-1,5,true,false,80000+i*2000).minutes==60,"four missing SoC retain ETA");
+    reading=charge.update(-1,5,true,false,90000);
+    check(reading.flow==BatteryFlow::Charging&&!reading.minutes,"fifth missing SoC clears ETA but not current flow");
+    for(int i=0;i<=10;++i)reading=charge.update(80,5,true,false,92000+i*2000);
+    check(charge.update(-1,5,true,false,131999).minutes==60,"paired ETA remains below 20 seconds");
+    reading=charge.update(-1,5,true,false,132000);
+    check(reading.flow==BatteryFlow::Charging&&!reading.minutes,"paired ETA expires at 20 seconds despite fresh current");
     auto outlet=battery.update(80,.15,true,false,110'000);
     check(outlet.flow==BatteryFlow::Outlet&&!outlet.minutes,"near-zero power shows the outlet without an estimate");
     outlet=battery.update(80,-.35,true,false,112'000);
@@ -1781,11 +1801,11 @@ if(qEnvironmentVariableIsSet("PHASEONE_BATTERY_COMPLETE_UI_TEST")){
     expect(R"JSON({"connected":true,"complete":true,"hardware_terminated":true,"millivolts":12670,"estimate":98,"soc_estimate":100,"charging":false,"charge_milliwatts":0})JSON",
            "100% 电池 · 已充满","a confirmed full pack keeps its valid SoC");
     writeTemperatureFile(override,R"JSON({"connected":true,"complete":true,"charging":false,"charge_milliwatts":0})JSON");
-    wait(3900);
+    wait(7900);
     check(capsule->accessibleDescription().startsWith("100% 电池 · 已充满"),
           "a transient incomplete sample retains the last verified UI");
     checkEventually([&]{return capsule->accessibleDescription().contains("无法读取充电芯片");},
-                    "a sustained loss expires the previous data",12000);
+                    "a sustained loss expires the previous data",16000);
     expect(R"JSON({"connected":false,"complete":false,"soc_unreliable":true,"millivolts":11147,"estimate":27,"status":"电池供电"})JSON",
            "— 电池 · 电池供电","recovery after unplug does not display contradicted charge");
     expect(R"JSON({"connected":true,"complete":false,"millivolts":11838,"estimate":75,"soc_estimate":75,"soc_voltage_estimated":true,"status":"恒流充电","charge_milliwatts":12800})JSON",

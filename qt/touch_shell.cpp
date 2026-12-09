@@ -601,6 +601,7 @@ class Shell:public QWidget {
     QJsonObject batteryState;
     BatteryTelemetryDebounce batteryTelemetry;
     QElapsedTimer lastBatterySample;
+    QTimer batteryFreshnessDeadline, batteryEstimateDeadline;
     QTimer *batteryTimer=nullptr,*hardwareTimer=nullptr;
     bool displayAwake=true,sleepPowerCut=false,cutRetried=false;
     bool displayWasOff=false,ignoreDisplayPoll=false,displayCommandOn=false;
@@ -649,7 +650,7 @@ class Shell:public QWidget {
         if(*minutes%60==0)return QString("约 %1 小时%2").arg(*minutes/60).arg(suffix);
         return QString("约 %1 小时 %2 分%3").arg(*minutes/60).arg(*minutes%60).arg(suffix);
     }
-    void displayBatteryReadings(const QJsonObject &state,bool connected,bool full=false){
+    void displayBatteryReadings(const QJsonObject &state,bool connected,bool full=false,bool countGap=true){
         if(connected!=battery->plugged)lastBatteryWatts.reset();
         const auto voltage=state["millivolts"];
         const auto charging=state["charge_milliwatts"],discharging=state["discharge_milliwatts"];
@@ -661,12 +662,18 @@ class Shell:public QWidget {
         const bool staleVoltage=!voltage.isDouble()&&lastBatteryVolts>=0;
         const QString voltageText=lastBatteryVolts>=0?QString::number(lastBatteryVolts,'f',2)+" V":"—";
         batteryGauge->setReading(voltageText,battery->batteryPercent/100.,staleVoltage);
-        chargeGauge->setPowerReading(lastBatteryWatts,connected,!watts&&lastBatteryWatts.has_value());
         QString detail=lastBatteryVolts>=0?QString::number(lastBatteryVolts,'f',3)+" V":"—";
         if(staleVoltage)detail+=" · 上次";
         settingsVoltage->setText(detail);
         if(!batteryRuntimeClock.isValid())batteryRuntimeClock.start();
-        const auto reading=batteryRuntime.update(battery->batteryPercent,watts,connected,full,batteryRuntimeClock.elapsed());
+        const auto reading=batteryRuntime.update(battery->batteryPercent,watts,connected,full,batteryRuntimeClock.elapsed(),countGap);
+        if(!watts&&reading.flow==BatteryFlow::Unknown)lastBatteryWatts.reset();
+        chargeGauge->setPowerReading(lastBatteryWatts,connected,!watts&&lastBatteryWatts.has_value());
+        if(watts&&battery->batteryPercent>=0&&
+           ((reading.flow==BatteryFlow::Charging&&*watts>BatteryRuntime::minimumDischargeWatts)||
+            (reading.flow==BatteryFlow::Discharging&&*watts< -BatteryRuntime::minimumDischargeWatts)))
+            batteryEstimateDeadline.start(BatteryTelemetryDebounce::maxAgeMs);
+        else if(reading.flow==BatteryFlow::Outlet)batteryEstimateDeadline.stop();
         const bool outlet=reading.flow==BatteryFlow::Outlet;
         battery->setChargerActive(reading.flow==BatteryFlow::Charging);
         const QString runtime=batteryRuntimeLabel(reading);
@@ -675,9 +682,11 @@ class Shell:public QWidget {
             battery->batteryRuntimeText=runtime;
             battery->update();
         }
-        const bool terminationUnconfirmed=state["hardware_terminated"].toBool()&&!full;
+        const auto &shownState=state.isEmpty()?batteryState:state;
+        const bool shownFull=full||(!watts&&shownState["complete"].toBool()&&outlet);
+        const bool terminationUnconfirmed=shownState["hardware_terminated"].toBool()&&!shownFull;
         const QString status=outlet&&!terminationUnconfirmed
-            ?(full?QString("已充满"):QString("外部供电")):settingsBattery->text();
+            ?(shownFull?QString("已充满"):QString("外部供电")):settingsBattery->text();
         QString description=battery->title+" 电池 · "+status;
         if(batteryState["soc_voltage_estimated"].toBool())description+=" · 电量估算";
         if(!runtime.isEmpty())description+=" · "+runtime;
@@ -685,11 +694,13 @@ class Shell:public QWidget {
     }
     void batterySampleFailed(){
         if(batteryTelemetry.unavailable())batteryUnavailable();
+        else displayBatteryReadings({},battery->plugged);
     }
     void batteryUnavailable(){
         // A missing charger IC/helper is not an unplug or a 0% battery.
         // Do not reuse the previous good "charging"/plug state as a live result.
         batteryState={}; batteryRuntime.reset();
+        batteryFreshnessDeadline.stop();batteryEstimateDeadline.stop();
         protectBattery(-1,0);
         battery->batteryPercent=-1; battery->title="—"; battery->detail="电池状态未知";
         battery->plugged=false; battery->setChargerActive(false); battery->externalPowerOnly=false;
@@ -4091,6 +4102,14 @@ public:
                 if(!brightnessWriteFailed)screenText->setText("亮度暂不可用");
             }
         });
+        for(auto *deadline:{&batteryFreshnessDeadline,&batteryEstimateDeadline}){
+            deadline->setSingleShot(true);
+            deadline->setTimerType(Qt::PreciseTimer);
+        }
+        connect(&batteryFreshnessDeadline,&QTimer::timeout,this,[this]{batteryUnavailable();});
+        connect(&batteryEstimateDeadline,&QTimer::timeout,this,[this]{
+            if(!batteryState.isEmpty())displayBatteryReadings({},battery->plugged,false,false);
+        });
         connect(&batteryAdc,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this](int code,QProcess::ExitStatus status){
             const auto stdoutPayload=batteryAdc.readAllStandardOutput();
             const auto v=(code==0&&status==QProcess::NormalExit)?QJsonDocument::fromJson(stdoutPayload).object():QJsonObject{};
@@ -4105,6 +4124,7 @@ public:
             }
             batteryTelemetry.success();
             lastBatterySample.start();
+            batteryFreshnessDeadline.start(BatteryTelemetryDebounce::maxAgeMs);
             batteryState=v;
             // The helper only sets complete after validating the charge and voltage.
             // Do not manufacture 100% when the independent SoC reading is absent.
@@ -4137,8 +4157,11 @@ public:
             if(batteryAdc.state()!=QProcess::NotRunning){batteryAdc.kill();}
         });
         auto readBattery=[this]{
-            if(!batteryState.isEmpty()&&lastBatterySample.isValid()&&lastBatterySample.elapsed()>=10000)
+            if(!batteryState.isEmpty()&&lastBatterySample.isValid()&&lastBatterySample.elapsed()>=BatteryTelemetryDebounce::maxAgeMs)
                 batteryUnavailable();
+            else if(!batteryState.isEmpty()&&batteryRuntimeClock.isValid()&&
+                    batteryRuntime.expired(batteryRuntimeClock.elapsed()))
+                displayBatteryReadings({},battery->plugged,false,false);
             if(batteryAdc.state()!=QProcess::NotRunning||criticalBatteryScreen)return;
             QStringList args{qEnvironmentVariable("PHASEONE_BATTERY_HELPER",QCoreApplication::applicationDirPath()+"/../share/tools/battery_adc.py")};
             if(startupBatteryCheck)args<<"--startup";
