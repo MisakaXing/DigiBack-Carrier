@@ -148,6 +148,64 @@ def _smooth_discharge(raw, state):
     return round(power)
 
 
+def compensated_charge_target(profile, target, maximum, pair, identity):
+    """Resolve *one* fixed setpoint from commissioned data; never from live VREG.
+
+    Legacy profiles already carry an absolute target (potentially manually trimmed).
+    Only an explicitly commissioned, serial-bound profile supplies an untrimmed
+    baseline. A gauge gain alone does not prove error in the analog CV regulator.
+    """
+    data = profile.get("vreg_commissioning")
+    if not isinstance(data, dict):
+        return target
+    nominal = data.get("nominal_millivolts")
+    if type(nominal) is not int or not 10000 <= nominal <= min(maximum, 13990) or nominal % 10:
+        raise RuntimeError("校准充电策略的基础电压未通过校验")
+    target = min(target, nominal)
+    if (not identity or data.get("serial") != identity[0] or
+            data.get("silicon_sha256") != identity[1] or pair is None):
+        return target
+    if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+        return target
+    ref, adc = pair
+    ceiling = data.get("safe_register_ceiling_millivolts")
+    verified_max = data.get("verified_pack_max_millivolts")
+    cv_reg = data.get("cv_register_millivolts")
+    cv_adc = data.get("cv_adc_millivolts")
+    cv_meter = data.get("cv_meter_millivolts")
+    if any(type(v) is not int for v in (ref, adc, nominal, ceiling, verified_max,
+                                        cv_reg, cv_adc, cv_meter)):
+        return target
+    if not (8000 <= ref <= 13200 and 8000 <= adc <= 13200 and
+            95*adc <= 100*ref <= 105*adc and
+            data.get("calibration_pair") == [ref, adc] and
+            10000 <= nominal <= 13990 and nominal % VREG_STEP_MV == 0 and
+            cv_reg == nominal and abs(cv_adc - nominal) <= 30 and
+            abs(cv_meter - nominal) <= 300 and
+            abs(cv_meter*adc - cv_adc*ref) <= 30*adc and
+            data.get("stable_cv_verified") is True and
+            data.get("pack_rating_verified") is True and
+            nominal <= ceiling <= verified_max <= maximum):
+        return target
+    # Integer cross-products avoid rounding a 99.9 mV discrepancy up to 100.
+    gauge_error_numerator = nominal*(adc-ref)
+    terminal_error = nominal-cv_meter
+    if (abs(gauge_error_numerator) < 100*adc or abs(terminal_error) < 100
+            or gauge_error_numerator*terminal_error <= 0):
+        candidate = nominal
+    else:
+        candidate = nominal + (100 if terminal_error > 0 else -100)
+    # Raw programmed AND predicted physical voltage must meet the independently
+    # established safety envelope. The commissioned register ceiling must already
+    # account for pack specification, analog tolerance and instrument uncertainty.
+    safe_limit = min(ceiling, verified_max, maximum, 13990)
+    safe_limit = min(safe_limit, verified_max*adc//ref)
+    capped = min(candidate, safe_limit)//VREG_STEP_MV*VREG_STEP_MV
+    if capped < max(10000, nominal-100):
+        raise RuntimeError("充电限制与已核验的电池安全余量不兼容")
+    return capped
+
+
 def configured_charge_target():
     try:
         profile = json.loads(CHARGE_PROFILE.read_text())
@@ -161,7 +219,10 @@ def configured_charge_target():
             or not 3000 <= target <= min(maximum, 18800) or target % VREG_STEP_MV):
         raise RuntimeError("充电目标电压超出电池规格或不符合寄存器步进")
 
-    return target
+    if "vreg_commissioning" not in profile:
+        return target
+    return compensated_charge_target(profile, target, maximum, load_voltage_calibration_pair(),
+                                     calibration_identity())
 
 
 def apply_charge_voltage():
@@ -499,7 +560,12 @@ def confirmed_full(sample, phase):
     current = sample.get("battery_milliamps")
     if any(type(v) is not int for v in (target, raw, voltage, current)):
         return False
-    if not (-20 <= current <= 120 and all(abs(v - target) <= 300 for v in (raw, voltage))):
+    # Compare each reading in its own voltage domain, NOT the corrected gauge
+    # against the raw register. The two readings are not independent evidence.
+    gain = sample.get("voltage_calibration_factor", 1)
+    if (type(gain) not in (int, float) or not 0.95 <= gain <= 1.05
+            or not -20 <= current <= 120 or abs(raw - target) > 300
+            or abs(voltage - round(target * gain)) > 300):
         return False
     try:
         return (read(0x01, 2) & VREG_MASK) * VREG_STEP_MV == target
