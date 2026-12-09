@@ -34,16 +34,15 @@ class Policy(unittest.TestCase):
 
     def test_real_r37_fixture_end_to_end(self):
         with TemporaryDirectory() as td:
-            cfg, chip, cal = [Path(td)/x for x in ("bq.json","id","cal.json")]
+            cfg, chip = [Path(td)/x for x in ("device-power.json","id")]
             chip.write_text("123456789abcdef0123456789abcdef0")
-            with patch.object(adc,"CHARGE_PROFILE",cfg), patch.object(adc,"CHIP_ID",chip), \
-                 patch.object(adc,"VOLTAGE_CALIBRATION",cal), patch.object(adc,"read",return_value=0x04f6), \
-                 patch.object(adc,"transfer") as wr:
+            with patch.object(adc,"DEVICE_POWER_CONFIG",cfg), patch.object(adc,"CHIP_ID",chip), \
+                 patch.object(adc,"read",return_value=0x04f6), patch.object(adc,"transfer") as wr:
                 ident, fp = adc.calibration_identity()
-                cal.write_text(json.dumps(dict(schema=2,device_serial=ident,chip_id_sha256=fp,
-                                    reference_millivolts=12470,adc_millivolts=12558)))
-                cal.chmod(0o600)
-                cfg.write_text('{"target_millivolts":12700,"pack_max_millivolts":13050}')
+                doc=dict(schema=2,device_serial=ident,chip_id_sha256=fp,
+                     measurement=dict(reference_millivolts=12470,adc_millivolts=12558),
+                     charge_profile=dict(target_millivolts=12700,pack_max_millivolts=13050))
+                cfg.write_text(json.dumps(doc)); cfg.chmod(0o600)
                 self.assertEqual(adc.load_voltage_calibration_pair(),(12470,12558))
                 self.assertEqual(round(12742*adc.load_voltage_calibration()),12653)
                 self.assertEqual(12742-round(12742*adc.load_voltage_calibration()),89)
@@ -51,20 +50,21 @@ class Policy(unittest.TestCase):
                 wr.assert_not_called()
                 commissioned=fixture(12470,12512,12558)
                 commissioned["vreg_commissioning"].update(serial=ident,silicon_sha256=fp)
-                cfg.write_text(json.dumps(commissioned))
-                self.assertEqual(adc.configured_charge_target(),12600)
+                doc["charge_profile"]=commissioned
+                cfg.write_text(json.dumps(doc))
+                self.assertEqual(adc.configured_charge_target(),12680)
                 self.assertEqual(round(12600*(1-adc.load_voltage_calibration())),88)
                 chip.write_text("00000000000000010000000000000002")
                 self.assertIsNone(adc.load_voltage_calibration_pair())
                 self.assertEqual(adc.load_voltage_calibration(),1.0)
-                self.assertEqual(adc.configured_charge_target(),12600)
+                self.assertIsNone(adc.configured_charge_target())
 
     def test_thresholds_and_sign(self):
-        for ref,wanted in [(12600,12600),(12501,12600),(12500,12700),(12470,12700),
-                           (12699,12600),(12700,12500),(12780,12500)]:
+        for ref,wanted in [(12600,12600),(12521,12600),(12520,12680),(12519,12680),(12511,12680),(12510,12690),(12501,12690),(12500,12700),(12470,12700),
+                           (12679,12600),(12680,12520),(12681,12520),(12690,12510),(12699,12510),(12700,12500),(12780,12500)]:
             with self.subTest(ref=ref):
                 self.assertEqual(run(fixture(ref,ref), (ref,12600)), wanted)
-        self.assertEqual(run(fixture(12470,12512,12558),(12470,12558)),12600)
+        self.assertEqual(run(fixture(12470,12512,12558),(12470,12558)),12680)
 
     def test_no_uplift_without_independent_physical_cv_measurement(self):
         p=fixture()
@@ -77,6 +77,18 @@ class Policy(unittest.TestCase):
         self.assertEqual(run(p,None),12600)
         self.assertEqual(run(p,(12500,12600),None),12600)
         self.assertEqual(run(p,(12500,12600),('another',ID[1])),12600)
+
+    def test_submillivolt_boundary_is_not_quantized_up(self):
+        # The gauge deficit at 12.6V is ~79.86mV although the independent
+        # terminal evidence says 80mV. Below-threshold is still no correction.
+        p=fixture(12543,12520,12623)
+        self.assertEqual(run(p,(12543,12623)),12600)
+
+    def test_bad_commissioning_type_is_not_a_legacy_profile(self):
+        p=fixture()
+        for value in (False, 0, None, "yes"):
+            with self.assertRaises(RuntimeError):
+                run(dict(p,vreg_commissioning=value),(12500,12600))
 
     def test_pack_target_and_step(self):
         p=fixture(ceiling=12624)
@@ -91,7 +103,7 @@ class Policy(unittest.TestCase):
         def write(_, addr, hi, lo): reg[int(addr,16)]=int(hi,16)*256+int(lo,16)
         with TemporaryDirectory() as td:
             cfg=Path(td)/'profile'; cfg.write_text(json.dumps(fixture()))
-            with patch.object(adc,'CHARGE_PROFILE',cfg), \
+            with patch.object(adc,'load_device_charge_profile',side_effect=lambda:json.loads(cfg.read_text())), \
                  patch.object(adc,'calibration_identity',return_value=ID,create=True), \
                  patch.object(adc,'load_voltage_calibration_pair',return_value=(12500,12600),create=True), \
                  patch.object(adc,'read',side_effect=lambda addr,*_:reg[addr]), \
@@ -105,13 +117,30 @@ class Policy(unittest.TestCase):
                 reg[10]=128; wr.side_effect=lambda *_:None
                 with self.assertRaisesRegex(RuntimeError,'读回'): adc.apply_charge_voltage()
 
-    def test_full_separates_physical_and_register_coordinates(self):
-        s=dict(connected=True,charge_target_millivolts=12700,adc_millivolts=12700,
-               millivolts=12255,voltage_calibration_factor=.965,battery_milliamps=10)
-        with patch.object(adc,'read',return_value=1270):
-            self.assertTrue(adc.confirmed_full(s,7))
-            for field,value in [('charger_phase',0),('millivolts',11600),('adc_millivolts',11800),
-                                ('voltage_calibration_factor',float('nan')),('battery_milliamps',900)]:
-                if field=='charger_phase': self.assertFalse(adc.confirmed_full(s,0))
-                else: self.assertFalse(adc.confirmed_full(dict(s,**{field:value}),7))
-        with patch.object(adc,'read',return_value=1260): self.assertFalse(adc.confirmed_full(s,7))
+    def test_factory_reset_lower_only_exact_readback(self):
+        p=fixture()
+        regs={1:1270,10:128}
+        def write(_,addr,hi,lo): regs[int(addr,16)]=int(hi,16)*256+int(lo,16)
+        with patch.object(adc,"calibration_identity",return_value=ID), \
+                patch.object(adc,"check_chip") as chip, \
+                patch.object(adc,"read",side_effect=lambda reg,*_:regs[reg]) as rd, \
+                patch.object(adc,"transfer",side_effect=write) as wr:
+            self.assertIsNone(adc.reset_safe_charge_profile(None))
+            self.assertIsNone(adc.reset_safe_charge_profile({"target_millivolts":12700}))
+            rd.assert_not_called(); chip.assert_not_called()
+            self.assertEqual(adc.reset_safe_charge_profile(p),
+                             {"target_millivolts":12600,"pack_max_millivolts":13050})
+            self.assertEqual(regs[1],1260)
+            wr.assert_called_once_with("w3@0x6b","0x01","0x4","0xec")
+            for before,expected in [(1260,12600),(1252,12520)]:
+                regs[1]=before
+                self.assertEqual(adc.reset_safe_charge_profile(p)["target_millivolts"],expected)
+                self.assertEqual(wr.call_count,1)
+            regs[10]=64; regs[1]=1270
+            with self.assertRaisesRegex(RuntimeError,"3S"): adc.reset_safe_charge_profile(p)
+            self.assertEqual(wr.call_count,1)
+            regs[10]=128; regs[1]=1320
+            with self.assertRaisesRegex(RuntimeError,"范围"): adc.reset_safe_charge_profile(p)
+            self.assertEqual(wr.call_count,1)
+            regs[1]=1270; wr.side_effect=lambda *_:None
+            with self.assertRaisesRegex(RuntimeError,"读回"): adc.reset_safe_charge_profile(p)

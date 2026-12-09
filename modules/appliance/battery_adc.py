@@ -159,8 +159,10 @@ def compensated_charge_target(profile, target, maximum, pair, identity):
     baseline. A gauge gain alone does not prove error in the analog CV regulator.
     """
     data = profile.get("vreg_commissioning")
-    if not isinstance(data, dict):
+    if "vreg_commissioning" not in profile:
         return target
+    if not isinstance(data, dict):
+        raise RuntimeError("充电标定配置无效")
     nominal = data.get("nominal_millivolts")
     if type(nominal) is not int or not 10000 <= nominal <= min(maximum, 13990) or nominal % 10:
         raise RuntimeError("校准充电策略的基础电压未通过校验")
@@ -190,14 +192,18 @@ def compensated_charge_target(profile, target, maximum, pair, identity):
             data.get("pack_rating_verified") is True and
             nominal <= ceiling <= verified_max <= maximum):
         return target
-    # Integer cross-products avoid rounding a 99.9 mV discrepancy up to 100.
+    # Integer cross-products avoid rounding a 79.9 mV discrepancy up to 80.
     gauge_error_numerator = nominal*(adc-ref)
     terminal_error = nominal-cv_meter
-    if (abs(gauge_error_numerator) < 100*adc or abs(terminal_error) < 100
+    if (abs(gauge_error_numerator) < 80*adc or abs(terminal_error) < 80
             or gauge_error_numerator*terminal_error <= 0):
         candidate = nominal
     else:
-        candidate = nominal + (100 if terminal_error > 0 else -100)
+        # Do not correct more than either source supports. Magnitude rounds
+        # *towards zero*, avoiding overcorrection on an 80–99 mV discrepancy.
+        magnitude = min(100, abs(gauge_error_numerator)//adc, abs(terminal_error))
+        trim = magnitude // VREG_STEP_MV * VREG_STEP_MV
+        candidate = nominal + (trim if terminal_error > 0 else -trim)
     # Raw programmed AND predicted physical voltage must meet the independently
     # established safety envelope. The commissioned register ceiling must already
     # account for pack specification, analog tolerance and instrument uncertainty.
@@ -209,13 +215,47 @@ def compensated_charge_target(profile, target, maximum, pair, identity):
     return capped
 
 
-def configured_charge_target():
-    try:
-        profile = json.loads(CHARGE_PROFILE.read_text())
-    except FileNotFoundError:
+def reset_safe_charge_profile(profile):
+    """Retire a commissioned trim under the existing exclusive charger lock.
+
+    Called before config replacement; error => abort reset, keep evidence. Before
+    commissioning existed the target was a manually set absolute value, not an
+    automatic trim. Do not program the chip for a fresh or legacy-only reset.
+    """
+    if not isinstance(profile, dict) or "vreg_commissioning" not in profile:
         return None
-    except ValueError as error:
-        raise RuntimeError("充电电压配置无效") from error
+    c = profile["vreg_commissioning"]
+    identity = calibration_identity()
+    if not isinstance(c, dict) or not identity or (c.get("serial"), c.get("silicon_sha256")) != identity:
+        raise RuntimeError("无法核验原充电标定设备，已保留配置")
+    nominal, ceiling, pack = (c.get(k) for k in ("nominal_millivolts",
+                              "safe_register_ceiling_millivolts", "verified_pack_max_millivolts"))
+    maximum = profile.get("pack_max_millivolts")
+    if (not all(type(v) is int for v in (nominal, ceiling, pack, maximum))
+            or c.get("pack_rating_verified") is not True
+            or not 10000 <= nominal <= ceiling <= pack <= maximum
+            or nominal % VREG_STEP_MV or nominal > 13990):
+        raise RuntimeError("无法核验原电池安全上限，已保留配置")
+    check_chip()
+    if read(0x0a) & 0xc0 != 0x80:
+        raise RuntimeError("芯片不是预期 3S 配置，已保留原标定")
+    before = read(0x01, 2) & VREG_MASK
+    desired = nominal//VREG_STEP_MV
+    if not 10000 <= before*VREG_STEP_MV <= min(nominal+100, ceiling, pack, 13990):
+        raise RuntimeError("当前充电寄存器不在原标定范围内，未修改")
+    if before > desired:
+        transfer("w3@0x6b", "0x01", hex(desired >> 8), hex(desired & 0xff))
+        if read(0x01, 2) & VREG_MASK != desired:
+            raise RuntimeError("降低已补偿充电电压后读回失败，已保留原配置")
+    # A conservative target may be below nominal from an earlier downward trim
+    # or reset. New normal polling must not increase that voltage either.
+    return {"target_millivolts":min(desired,before)*VREG_STEP_MV, "pack_max_millivolts":pack}
+
+
+def configured_charge_target():
+    profile = load_device_charge_profile()
+    if profile is None:
+        return None
     target = profile.get("target_millivolts") if isinstance(profile, dict) else None
     maximum = profile.get("pack_max_millivolts") if isinstance(profile, dict) else None
     if (type(target) is not int or type(maximum) is not int
@@ -642,12 +682,7 @@ def confirmed_full(sample, phase):
     current = sample.get("battery_milliamps")
     if any(type(v) is not int for v in (target, raw, voltage, current)):
         return False
-    # Compare each reading in its own voltage domain, NOT the corrected gauge
-    # against the raw register. The two readings are not independent evidence.
-    gain = sample.get("voltage_calibration_factor", 1)
-    if (type(gain) not in (int, float) or not 0.95 <= gain <= 1.05
-            or not -20 <= current <= 120 or abs(raw - target) > 300
-            or abs(voltage - round(target * gain)) > 300):
+    if not (-20 <= current <= 120 and all(abs(v - target) <= 300 for v in (raw, voltage))):
         return False
     try:
         return (read(0x01, 2) & VREG_MASK) * VREG_STEP_MV == target

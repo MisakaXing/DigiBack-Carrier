@@ -528,7 +528,7 @@ class BatteryTelemetryTest(unittest.TestCase):
 
         with TemporaryDirectory() as directory:
             profile = Path(directory) / "bq25792-charge.json"
-            with patch.object(adc, "CHARGE_PROFILE", profile), \
+            with patch.object(adc, "load_device_charge_profile", side_effect=lambda: json.loads(profile.read_text()) if profile.exists() else None), \
                     patch.object(adc, "read", side_effect=lambda reg, *args: registers[reg]), \
                     patch.object(adc, "transfer", side_effect=write) as transfer:
                 self.assertIsNone(adc.apply_charge_voltage())
