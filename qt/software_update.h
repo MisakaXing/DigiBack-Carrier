@@ -14,7 +14,17 @@ class SoftwareUpdateDialog final : public TouchSettings::CardDialog {
     std::function<bool()> acquire;
     std::function<void()> release;
 
+    void fitAfterChange(){
+        // QScrollArea keeps the native sheet at its preflight size. Recompute
+        // after newly-visible release text is laid out, not before style polish.
+        QTimer::singleShot(0,this,[this]{body->invalidate();body->activate();
+            auto *card=body->parentWidget();const auto hint=sizeHint();
+            const int h=body->hasHeightForWidth()?body->heightForWidth(qMax(1,card->width())):0;
+            const int cap=parentWidget()?parentWidget()->height()-44:1080;
+            resize(hint.width(),qBound(280,qMax(hint.height(),h+10),qMax(280,cap)));});
+    }
     void finish(bool ok){
+        fitAfterChange();
         const auto result=QJsonDocument::fromJson(process.readAllStandardOutput()).object();
         if(launching){
             launching=false;release();
@@ -38,7 +48,7 @@ class SoftwareUpdateDialog final : public TouchSettings::CardDialog {
     }
     void startInstall(){
         if(launching||digest.isEmpty()||process.state()!=QProcess::NotRunning)return;
-        if(!acquire()){mark->setState(TouchSettings::StatusMark::Failure);message->setText("请先结束拍摄、保存或 USB 共享，再安装更新。");return;}
+        if(!acquire()){fitAfterChange();mark->setState(TouchSettings::StatusMark::Failure);message->setText("请先结束拍摄、保存或 USB 共享，再安装更新。");return;}
         launching=true;install->setEnabled(false);cancel->setEnabled(false);
         verdict->hide();mark->setState(TouchSettings::StatusMark::Loading);
         message->setText("正在启动安装与校验。应用会重启，请勿关机或拔卡。");
