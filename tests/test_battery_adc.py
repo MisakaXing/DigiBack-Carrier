@@ -387,10 +387,10 @@ class BatteryTelemetryTest(unittest.TestCase):
         self.profile.write_text(json.dumps(legacy))
         self.assertEqual(adc.load_voltage_calibration(), 1.)
         serial, chip_hash = adc.calibration_identity()
-        good = dict(legacy, schema=2, device_serial=serial, chip_id_sha256=chip_hash)
+        good = dict(measurement=legacy, schema=2, device_serial=serial, chip_id_sha256=chip_hash)
         for change in ({"device_serial":"ABCDEFGHIJ"}, {"chip_id_sha256":"f"*64},
-                       {"schema":1},{"schema":2.0},{"reference_millivolts":False},
-                       {"adc_millivolts":8000},{"adc_millivolts":None}):
+                       {"schema":1},{"schema":2.0},{"measurement":dict(legacy,reference_millivolts=False)},
+                       {"measurement":dict(legacy,adc_millivolts=8000)},{"measurement":None}):
             self.profile.write_text(json.dumps(dict(good, **change)))
             self.assertIsNone(adc.load_voltage_calibration_pair())
             self.assertEqual(adc.load_voltage_calibration(), 1.0)
@@ -413,7 +413,11 @@ class BatteryTelemetryTest(unittest.TestCase):
             result = adc.bind_legacy_calibration(serial, chip_hash, digest)
         self.assertEqual((result["reference_millivolts"], result["adc_millivolts"]), (12100, 12201))
         self.assertEqual(adc.load_voltage_calibration_pair(), (12100,12201))
+        # Hazard on rollback: pre-binding readers use top-level pair keys without
+        # checking identity. Do not publish such a pair in the persistent file.
         migrated = self.profile.read_bytes()
+        self.assertNotIn("reference_millivolts", json.loads(migrated))
+        self.assertNotIn("adc_millivolts", json.loads(migrated))
         with self.assertRaises(ValueError):
             adc.bind_legacy_calibration(serial, chip_hash, hashlib.sha256(migrated).hexdigest())
         self.assertEqual(self.profile.read_bytes(), migrated)

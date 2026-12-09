@@ -391,7 +391,8 @@ def load_voltage_calibration_pair():
         if (type(profile["schema"]) is not int or profile["schema"] != 2
                 or (profile["device_serial"], profile["chip_id_sha256"]) != identity):
             return None
-        pair = profile["reference_millivolts"], profile["adc_millivolts"]
+        measurement = profile["measurement"]
+        pair = measurement["reference_millivolts"], measurement["adc_millivolts"]
         calibration_factor(*pair)
         return pair
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
@@ -406,7 +407,7 @@ def load_voltage_calibration():
 def _save_calibration(reference, raw, identity, before_replace):
     factor = calibration_factor(reference, raw)
     profile = {"schema": 2, "device_serial": identity[0], "chip_id_sha256": identity[1],
-               "reference_millivolts": reference, "adc_millivolts": raw}
+               "measurement": {"reference_millivolts": reference, "adc_millivolts": raw}}
     with tempfile.NamedTemporaryFile(mode="w", dir=VOLTAGE_CALIBRATION.parent, delete=False) as stream:
         temporary = Path(stream.name)
         try:
@@ -423,7 +424,7 @@ def _save_calibration(reference, raw, identity, before_replace):
                 os.close(parent)
         finally:
             temporary.unlink(missing_ok=True)
-    return dict(profile, voltage_calibration_factor=factor)
+    return dict(profile, reference_millivolts=reference, adc_millivolts=raw, voltage_calibration_factor=factor)
 
 
 def bind_legacy_calibration(expected_serial, expected_chip_sha256, expected_file_sha256):
