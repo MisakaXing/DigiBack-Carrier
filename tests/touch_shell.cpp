@@ -1359,7 +1359,6 @@ if (p/'changed-package').exists(): print('所选更新包已改变，请重新�
 (p/'applied').touch()
 )PY",true);
 }
-if(updateUiTest)c.workersIdle=[&]{return updateFixtureWorkersIdle;};
 int tapSoundEvents=0,wakeSoundEvents=0;
 c.sound=[&](const QString &event){
     if(event==SoundFeedback::Tap)++tapSoundEvents;
@@ -1476,7 +1475,7 @@ bool blocked=false,workersIdle=true;
 c.blockCameraPower=[&](bool value){blocked=value;};
 QList<bool> confirmedPower;
 c.cameraPowerChanged=[&](bool enabled){confirmedPower.append(enabled);};
-c.workersIdle=[&]{return workersIdle;};
+c.workersIdle=[&]{return workersIdle&&updateFixtureWorkersIdle;};
 QFile batteryFixture(photos.path()+"/mock-battery.py");
 check(batteryFixture.open(QIODevice::WriteOnly),"battery fixture");
 batteryFixture.write(R"PY(import json, sys
