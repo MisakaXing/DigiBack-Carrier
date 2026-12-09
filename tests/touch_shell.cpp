@@ -1788,6 +1788,8 @@ if(qEnvironmentVariableIsSet("PHASEONE_BATTERY_COMPLETE_UI_TEST")){
                     "a sustained loss expires the previous data",12000);
     expect(R"JSON({"connected":false,"complete":false,"soc_unreliable":true,"millivolts":11147,"estimate":27,"status":"电池供电"})JSON",
            "— 电池 · 电池供电","recovery after unplug does not display contradicted charge");
+    expect(R"JSON({"connected":true,"complete":false,"millivolts":11838,"estimate":75,"soc_estimate":75,"soc_voltage_estimated":true,"status":"恒流充电","charge_milliwatts":12800})JSON",
+           "75% 电池 · 恒流充电 · 电量估算","stable re-anchored percentage continues to show charging");
     delete root;
     return 0;
 }

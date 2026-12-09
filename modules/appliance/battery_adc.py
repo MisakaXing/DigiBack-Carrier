@@ -408,6 +408,38 @@ def estimate_soc(sample, *, now=None):
             else:
                 # No charge profile: use only a strongly contradictory existing 3S curve.
                 unreliable |= estimate(max(volts)) <= 75
+    recovery = previous.get("soc_recovery")
+    estimated = not previous or bool(previous.get("soc_voltage_estimated"))
+    if sample["complete"]:
+        estimated = False
+    if unreliable:
+        voltage = sample.get("millivolts")
+        raw = sample.get("adc_millivolts")
+        if (type(voltage) is int and type(raw) is int and type(current) is int
+                and type(voltage_estimate) is int and 0 <= voltage_estimate <= 95
+                and 8000 <= voltage <= 13200 and 8000 <= raw <= 13200
+                and 0.95 <= voltage / raw <= 1.05):
+            if (not isinstance(recovery, dict) or recovery.get("connected") != connected
+                    or not 0 < now - recovery.get("last", now) <= MAX_INTEGRATION_GAP
+                    or abs(voltage - recovery.get("voltage", voltage)) > 120):
+                recovery = {"connected": connected, "first": now, "last": now,
+                            "voltage": voltage, "count": 1}
+            elif now - recovery["last"] >= 1:
+                recovery.update(last=now, count=recovery["count"]+1)
+            if recovery["count"] >= 3 and now - recovery["first"] >= 4:
+                # Under load/charge this is an estimate, not open-circuit state.
+                # Save the corrected integrator seed, not merely a display override.
+                percent = float(min(voltage_estimate, 95))
+                unreliable = False
+                estimated = True
+                recovery = None
+        elif (not isinstance(recovery, dict) or recovery.get("connected") != connected
+              or now - recovery.get("last", now) > MAX_INTEGRATION_GAP):
+            recovery = None
+    else:
+        recovery = None
+    if estimated:
+        sample["soc_voltage_estimated"] = True
     witnessed_full = bool(sample["complete"] or previous.get("witnessed_full"))
     if unreliable or round(percent) < 100:
         witnessed_full = bool(sample["complete"])
@@ -416,7 +448,8 @@ def estimate_soc(sample, *, now=None):
     snapshot = {"percent": percent, "time": now, "current": current, "connected": connected,
                 "complete": sample["complete"], "rest_seconds": rest_seconds,
                 "full_seconds": full_seconds, "soc_unreliable": unreliable,
-                "witnessed_full": witnessed_full}
+                "witnessed_full": witnessed_full, "soc_recovery": recovery,
+                "soc_voltage_estimated": estimated}
     # A missed poll can use the two measured endpoints once a new reading arrives.
     if current is None and same_source and elapsed <= MAX_INTEGRATION_GAP and type(previous_current) is int:
         snapshot.update(time=previous["time"], current=previous_current)

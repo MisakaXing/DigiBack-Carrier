@@ -93,6 +93,29 @@ class BatteryTelemetryTest(unittest.TestCase):
                 self.assertEqual(adc.estimate_soc(candidate, now=52+i*2), 99 if unreliable else 100)
                 self.assertEqual(candidate.get("soc_unreliable", False), unreliable)
 
+    def test_old_full_reanchors_with_stable_charging_even_after_missed_poll(self):
+        self.soc.write_text(json.dumps(dict(percent=100, time=50, connected=True,
+                                            current=1090, soc_unreliable=True)))
+        def take(now, raw, connected=True):
+            data = dict(connected=connected, complete=False, charge_target_millivolts=12700)
+            if raw is not None:
+                data.update(adc_millivolts=raw, millivolts=raw-42,
+                            estimate=adc.estimate(raw-42), battery_milliamps=1090 if connected else -400)
+            return adc.estimate_soc(data, now=now), data
+        for now, raw in ((52,11880),(54,11600),(56,11881),(58,None),(60,11884)):
+            with self.subTest(now=now):
+                self.assertTrue(take(now,raw)[1]["soc_unreliable"])
+        value, reading = take(62,11879)
+        self.assertEqual(value, adc.estimate(11879-42))
+        self.assertNotIn("soc_unreliable", reading)
+        self.assertTrue(reading["soc_voltage_estimated"])
+        self.assertEqual(json.loads(self.soc.read_text())["percent"], float(value))
+        self.assertEqual(take(64,11876,False)[0], value)
+        self.assertLess(take(66,11881)[0], 95)
+        # A host reboot invalidates old monotonic history; fresh voltage seeds at a plausible estimate.
+        self.assertTrue(take(1,11883)[1]["soc_voltage_estimated"])
+        self.assertLess(take(3,11879)[0], 95)
+
     def test_active_protocol_ignores_capability_bits(self):
         for bits, name in [(0x88, "USB PD"), (0x18, "USB PD EPR"), (4, "QC 3.0"),
                            (2, "QC 2.0"), (1, "BC 1.2"), (0x60, "无快充协议")]:

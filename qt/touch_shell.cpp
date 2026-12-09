@@ -679,6 +679,7 @@ class Shell:public QWidget {
         const QString status=outlet&&!terminationUnconfirmed
             ?(full?QString("已充满"):QString("外部供电")):settingsBattery->text();
         QString description=battery->title+" 电池 · "+status;
+        if(batteryState["soc_voltage_estimated"].toBool())description+=" · 电量估算";
         if(!runtime.isEmpty())description+=" · "+runtime;
         battery->setAccessibleDescription(description);
     }
@@ -4113,7 +4114,7 @@ public:
                 tracked>=0&&tracked<=100?tracked:qMin(estimate,99);
             battery->title=battery->batteryPercent>=0?QString::number(battery->batteryPercent)+"%":"—";
             const QString state=v["status"].toString("暂未获取状态");
-            battery->detail="电池";
+            battery->detail=v["soc_voltage_estimated"].toBool()?"电量估算":"电池";
             settingsBattery->setText(state);
             settingsProtocol->setText(v["protocol"].toString("—"));
             quickCharge->setText(state);quickProtocol->setText(settingsProtocol->text());
