@@ -504,6 +504,35 @@ class BatteryTelemetryTest(unittest.TestCase):
             adc.reset_device_power_config()
         self.assertEqual(self.profile.read_bytes(),b'{corrupt')
 
+    def test_reset_write_failure_preserves_originals_and_pending_reset_resumes(self):
+        adc.ensure_device_power_config()
+        old=self.profile.read_bytes()
+        self.old_profile.write_text("cal");self.old_charge.write_text("charge");self.soc.write_text("soc")
+        with patch.object(adc,"_write_record",side_effect=OSError("ENOSPC")):
+            with self.assertRaises(OSError):
+                adc.reset_device_power_config()
+        self.assertEqual(self.profile.read_bytes(),old)
+        self.assertEqual(self.old_profile.read_text(),"cal")
+        self.assertEqual(self.old_charge.read_text(),"charge")
+        self.assertEqual(self.soc.read_text(),"soc")
+        # Simulate power loss after removing first legacy file but before the
+        # remaining one can be unlinked. The confirmed flag must not be returned.
+        real_unlink=Path.unlink
+        def fail_one_unlink(path,*args,**kwargs):
+            if path == self.old_charge:
+                raise OSError("I/O failure")
+            return real_unlink(path,*args,**kwargs)
+        with patch.object(Path,"unlink",fail_one_unlink):
+            with self.assertRaisesRegex(RuntimeError,"暂勿回滚"):
+                adc.reset_device_power_config()
+        self.assertTrue(json.loads(self.profile.read_text())["factory_reset_pending"])
+        self.assertIsNone(adc.load_voltage_calibration_pair())
+        self.assertEqual(self.old_charge.read_text(),"charge")
+        adc.ensure_device_power_config()
+        self.assertNotIn("factory_reset_pending",json.loads(self.profile.read_text()))
+        self.assertFalse(any(x.exists() for x in (self.old_profile,self.old_charge,self.soc)))
+        self.assertEqual(adc.load_voltage_calibration(),1.)
+
     def test_update_engines_exclude_local_calibration(self):
         base = Path(adc.__file__).resolve().parents[1] / "updater"
         for source in (base / "phaseone_update.py", base / "v2" / "engine.py"):

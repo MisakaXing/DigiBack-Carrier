@@ -54,10 +54,13 @@ required downward VREG correction must succeed and be read back before the
 old calibration is retired; this operation must never raise VREG. If that
 check fails the operation reports failure and leaves all config files intact.
 
-Once safe, explicitly requested reset retires both old-format files to
-prevent them being rediscovered by migration or rollback, atomically installs
-a fresh device record without calibration or commissioning, then invalidates
-the previous runtime SoC estimate. The blank fallback (no authenticated
+Once safe, reset first commits a new local device record without calibration
+or commissioning, marked as pending. Failure to write that record does not
+delete either original. Only after that durable commit does it retire both
+old-format files and the old runtime SoC estimate, sync the directory and
+clear the marker. Partial cleanup returns an explicit error, never success;
+retry or service startup finishes the same transaction. Do not roll back
+before the marker is cleared. The blank fallback (no authenticated
 factory charge target) is no VREG write; no particular hardware register
 value should be inferred from the UI message. The next valid reading
 establishes a new estimate. Rollback restores software, not a calibration

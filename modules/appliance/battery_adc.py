@@ -468,7 +468,15 @@ def _write_record(profile, *, replace=False, before_replace=lambda: None):
 
 def ensure_device_power_config():
     """Initialize only completely fresh hosts, never repair/claim existing files."""
-    if any(os.path.lexists(p) for p in (DEVICE_POWER_CONFIG, VOLTAGE_CALIBRATION, CHARGE_PROFILE)):
+    if os.path.lexists(DEVICE_POWER_CONFIG):
+        try:
+            existing = _matched_record()
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            return
+        if existing.get("factory_reset_pending") is True:
+            _finish_factory_power_reset(existing)
+        return
+    if any(os.path.lexists(p) for p in (VOLTAGE_CALIBRATION, CHARGE_PROFILE)):
         return
     identity = calibration_identity()
     if identity:
@@ -523,6 +531,24 @@ def migrate_device_power(serial, chip_hash, calibration_digest, charge_digest):
     return host
 
 
+def _finish_factory_power_reset(pending):
+    # The marker is inside the durable new record, so the new loader never
+    # reads retired calibration. Retrying unlinks/finishing is idempotent.
+    if pending.get("factory_reset_pending") is not True or pending.get("measurement") is not None:
+        raise ValueError("无效的出厂重置恢复记录；未清理旧文件")
+    final = dict(pending)
+    del final["factory_reset_pending"]
+    try:
+        VOLTAGE_CALIBRATION.unlink(missing_ok=True)
+        CHARGE_PROFILE.unlink(missing_ok=True)
+        SOC_STATE.unlink(missing_ok=True)
+        _sync_config_dir()
+        _write_record(final, replace=True)
+    except (OSError, ValueError) as e:
+        raise RuntimeError("新电池配置已生效，但旧数据清理未确认；请重试或重启以继续，暂勿回滚。") from e
+    return {"reset": True, "voltage_calibration_factor": 1.0}
+
+
 def reset_device_power_config():
     identity = calibration_identity()
     if not identity:
@@ -532,6 +558,8 @@ def reset_device_power_config():
     # live VREG. A known-null fresh record and a corrupt file are not equivalent.
     if os.path.lexists(DEVICE_POWER_CONFIG):
         record = _matched_record()
+        if record.get("factory_reset_pending") is True:
+            return _finish_factory_power_reset(record)
         if "charge_profile" not in record or (record["charge_profile"] is not None
                                               and not isinstance(record["charge_profile"], dict)):
             raise ValueError("设备充电配置损坏，未执行出厂重置")
@@ -541,16 +569,12 @@ def reset_device_power_config():
     if current is not None:
         host["charge_profile"] = reset_safe_charge_profile(current)
     DEVICE_POWER_CONFIG.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-    # Only explicit factory reset retires pre-binding data. Do not let either
-    # an old-firmware rollback or a later migration resurrect discarded values.
-    VOLTAGE_CALIBRATION.unlink(missing_ok=True)
-    CHARGE_PROFILE.unlink(missing_ok=True)
-    _sync_config_dir()
+    # Commit new effective config and intent *before* removing any old data.
+    # Failed hardware validation, write or ENOSPC leaves legacy originals
+    # intact. After a crash a committed marker resumes cleanup at startup.
+    host["factory_reset_pending"] = True
     _write_record(host, replace=True)
-    # The old integrator remembers an old calibrated voltage / completed state.
-    # The next normal sample (not this reset) establishes a fresh estimate.
-    SOC_STATE.unlink(missing_ok=True)
-    return {"reset": True, "voltage_calibration_factor": 1.0}
+    return _finish_factory_power_reset(host)
 
 
 def require_battery_power():
