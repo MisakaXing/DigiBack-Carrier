@@ -144,3 +144,33 @@ class Policy(unittest.TestCase):
             self.assertEqual(wr.call_count,1)
             regs[1]=1270; wr.side_effect=lambda *_:None
             with self.assertRaisesRegex(RuntimeError,"读回"): adc.reset_safe_charge_profile(p)
+
+    def test_factory_entry_cannot_orphan_an_elevated_trim(self):
+        with TemporaryDirectory() as td:
+            folder=Path(td); chip=folder/"id"; cfg=folder/"device-power.json"
+            chip.write_text("123456789abcdef0123456789abcdef0")
+            regs={0x48:0x08,0x0a:0x80,0x01:1268}
+            def write(_,addr,hi,lo): regs[int(addr,16)]=256*int(hi,16)+int(lo,16)
+            with patch.object(adc,"CHIP_ID",chip), patch.object(adc,"DEVICE_POWER_CONFIG",cfg), \
+                 patch.object(adc,"CHARGE_PROFILE",folder/"legacy-charge"), \
+                 patch.object(adc,"VOLTAGE_CALIBRATION",folder/"legacy-cal"), \
+                 patch.object(adc,"read",side_effect=lambda reg,*_:regs[reg]), \
+                 patch.object(adc,"transfer",side_effect=write) as wr:
+                serial,chip_hash=adc.calibration_identity()
+                commissioned=fixture(12470,12512,12558)
+                commissioned["vreg_commissioning"].update(serial=serial,silicon_sha256=chip_hash)
+                record=dict(schema=2,device_serial=serial,chip_id_sha256=chip_hash,
+                            charge_profile=commissioned,
+                            measurement={"reference_millivolts":12470,"adc_millivolts":12558})
+                cfg.write_text(json.dumps(record));cfg.chmod(0o600)
+                self.assertEqual(adc.apply_charge_voltage(),12680)
+                wr.assert_not_called()
+                before=cfg.read_bytes()
+                wr.side_effect=lambda *_:None
+                with self.assertRaisesRegex(RuntimeError,"读回"): adc.reset_device_power_config()
+                self.assertEqual(cfg.read_bytes(),before)
+                wr.side_effect=write
+                reset=adc.reset_device_power_config()
+                self.assertTrue(reset["reset"]);self.assertEqual(regs[1],1260)
+                self.assertEqual(adc.load_voltage_calibration(),1.0)
+                self.assertEqual(adc.apply_charge_voltage(),12600);self.assertEqual(wr.call_count,2)
