@@ -59,6 +59,37 @@ class Policy(unittest.TestCase):
                 self.assertEqual(adc.load_voltage_calibration(),1.0)
                 self.assertIsNone(adc.configured_charge_target())
 
+    def test_three_raw_voltages_do_not_become_three_charge_targets(self):
+        # Replay one real factory pair; the register target is not a feedback
+        # function of each new battery reading.
+        pair=(12470,12558)
+        legacy=dict(target_millivolts=12700,pack_max_millivolts=13050)
+        for raw,wanted,bias in ((12700,12611,89),(12600,12512,88),(12500,12412,88)):
+            with self.subTest(raw=raw):
+                shown=round(raw*adc.calibration_factor(*pair))
+                self.assertEqual((shown,raw-shown,run(legacy,pair)),(wanted,bias,12700))
+
+    def test_three_independently_verified_terminal_voltages(self):
+        # Same 12.60V untrimmed CV setpoint and ADC, separate fixture packs.
+        for measured,wanted in ((12700,12500),(12600,12600),(12500,12700)):
+            with self.subTest(meter=measured):
+                p=fixture(ref=measured,measured=measured,adc_mv=12600)
+                self.assertEqual(run(p,(measured,12600)),wanted)
+                p["vreg_commissioning"]["stable_cv_verified"]=False
+                self.assertEqual(run(p,(measured,12600)),12600)
+
+    def test_three_nominals_each_trim_only_once_from_its_own_base(self):
+        for nominal in (12500,12600,12700):
+            with self.subTest(nominal=nominal):
+                pair=(nominal-100,nominal)
+                p=fixture(ref=pair[0],measured=pair[0],adc_mv=pair[1],ceiling=13000)
+                p["vreg_commissioning"].update(nominal_millivolts=nominal,
+                       cv_register_millivolts=nominal,cv_adc_millivolts=nominal)
+                self.assertEqual(run(p,pair),nominal+100)
+                self.assertEqual(run(p,pair),nominal+100)
+                p["vreg_commissioning"]["safe_register_ceiling_millivolts"]=nominal
+                self.assertEqual(run(p,pair),nominal)
+
     def test_thresholds_and_sign(self):
         for ref,wanted in [(12600,12600),(12521,12600),(12520,12680),(12519,12680),(12511,12680),(12510,12690),(12501,12690),(12500,12700),(12470,12700),
                            (12679,12600),(12680,12520),(12681,12520),(12690,12510),(12699,12510),(12700,12500),(12780,12500)]:
