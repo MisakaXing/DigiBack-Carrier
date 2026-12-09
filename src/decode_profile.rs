@@ -122,8 +122,10 @@ pub fn plan_for_device(device: &Device) -> DecodePlan {
     });
     let runtime_transport_route = if device.provider == "leaf-sbp2" {
         "leaf-sbp2-vendor-cdb"
+    } else if device.capture_protocol==Some("enhanced") {
+        "phase-one-enhanced-still-cli"
     } else if let Some(g) = live_geometry.as_ref() {
-        if g.enhanced_mode { "phase-one-enhanced-not-implemented" }
+        if g.enhanced_mode { "phase-one-enhanced-still-cli" }
         else if g.legacy_packet_header_bytes == Some(4) { "phase-one-legacy-header4" }
         else { "phase-one-legacy-headerless" }
     } else { "requires-live-protocol-capabilities" }.to_owned();
@@ -144,6 +146,8 @@ pub fn plan_for_device(device: &Device) -> DecodePlan {
         "Leaf identity is separate from image acquisition; vendor RAW transfer, geometry, calibration and WB are not implemented"
     } else if profile.is_none() {
         "No exact provider/model decoding profile; no fallback to another camera"
+    } else if device.capture_protocol==Some("enhanced") {
+        "Enhanced still capture can retain image payload and IIB via CLI; full board display capture is unverified"
     } else if device.provider == "phase-one-csr" && device.model_id == Some(0x52) {
         "P25 native IIQ file decoding is available. Live FireWire geometry, packet layout and calibration association still require verification"
     } else if profile.is_some_and(|p| p.raw_layout.is_none()) {

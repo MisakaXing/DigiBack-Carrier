@@ -16,10 +16,13 @@ int p1_fw_async_next(P1Fw *fw, uint8_t *data, size_t capacity, P1AsyncPacket *pa
 int p1_fw_async_stop(P1Fw *fw);
 uint32_t p1_fw_generation(P1Fw *fw);
 int p1_fw_get_generation(P1Fw *fw, uint32_t *generation);
+int p1_fw_path_speed(P1Fw *fw);
 int p1_fw_rx_start(P1Fw *fw, uint32_t packet_bytes, uint32_t packets,
                    uint32_t speed, uint32_t *channel);
 int p1_fw_rx_next(P1Fw *fw, uint8_t *payload, size_t capacity,
                   P1Packet *packet, uint32_t timeout_ms);
 int p1_fw_rx_stop(P1Fw *fw);
+int p1_fw_rx_flush(P1Fw *fw);
+int p1_fw_rx_quiesce(P1Fw *fw);
 const char *p1_fw_error(P1Fw *fw);
 #endif

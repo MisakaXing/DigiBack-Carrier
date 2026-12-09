@@ -42,8 +42,11 @@ pub trait Transport {
     fn write(&mut self, address: u64, value: u32) -> Result<()>;
     fn generation(&self) -> u32;
     fn checked_generation(&self) -> Result<u32> { Ok(self.generation()) }
+    fn path_speed(&mut self) -> Result<u32> { Ok(2) }
     fn rx_start(&mut self, packet_bytes: u32, packets: u32, speed: u32) -> Result<u32>;
     fn rx_next(&mut self, capacity: usize, timeout_ms: u32) -> Result<Option<Packet>>;
+    fn rx_flush(&mut self) -> Result<()> { Ok(()) }
+    fn rx_quiesce(&mut self) -> Result<()> { Ok(()) }
     fn rx_stop(&mut self) -> Result<()>;
 }
 
@@ -70,6 +73,7 @@ mod platform {
         fn p1_fw_async_stop(fw: *mut P1Fw) -> c_int;
         fn p1_fw_generation(fw: *mut P1Fw) -> u32;
         fn p1_fw_get_generation(fw: *mut P1Fw, generation: *mut u32) -> c_int;
+        fn p1_fw_path_speed(fw: *mut P1Fw) -> c_int;
         fn p1_fw_rx_start(
             fw: *mut P1Fw,
             packet_bytes: u32,
@@ -85,6 +89,8 @@ mod platform {
             timeout_ms: u32,
         ) -> c_int;
         fn p1_fw_rx_stop(fw: *mut P1Fw) -> c_int;
+        fn p1_fw_rx_flush(fw: *mut P1Fw) -> c_int;
+        fn p1_fw_rx_quiesce(fw: *mut P1Fw) -> c_int;
         fn p1_fw_error(fw: *mut P1Fw) -> *const c_char;
     }
     pub struct Native {
@@ -166,6 +172,11 @@ mod platform {
             self.checked(unsafe { p1_fw_get_generation(self.ptr.as_ptr(), &mut generation) })?;
             Ok(generation)
         }
+        fn path_speed(&mut self) -> Result<u32> {
+            let speed = unsafe { p1_fw_path_speed(self.ptr.as_ptr()) };
+            self.checked(speed)?;
+            Ok(speed as u32)
+        }
         fn rx_start(&mut self, packet_bytes: u32, packets: u32, speed: u32) -> Result<u32> {
             let mut channel = 0;
             self.checked(unsafe {
@@ -207,6 +218,12 @@ mod platform {
         }
         fn rx_stop(&mut self) -> Result<()> {
             self.checked(unsafe { p1_fw_rx_stop(self.ptr.as_ptr()) })
+        }
+        fn rx_flush(&mut self) -> Result<()> {
+            self.checked(unsafe { p1_fw_rx_flush(self.ptr.as_ptr()) })
+        }
+        fn rx_quiesce(&mut self) -> Result<()> {
+            self.checked(unsafe { p1_fw_rx_quiesce(self.ptr.as_ptr()) })
         }
     }
 }

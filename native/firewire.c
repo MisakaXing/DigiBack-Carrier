@@ -528,20 +528,36 @@ int p1_fw_rx_next(P1Fw *f, uint8_t *payload, size_t capacity,
     return 1;
 }
 
+int p1_fw_path_speed(P1Fw *f) {
+    if (!f->valid) return fail(f, "Cannot read link speed after bus reset");
+    int speed = ioctl(f->fd, FW_CDEV_IOC_GET_SPEED);
+    return speed < 0 ? system_fail(f, "FW_CDEV_IOC_GET_SPEED") : speed;
+}
+
+int p1_fw_rx_flush(P1Fw *f) {
+    if (!f->valid || !f->running) return fail(f, "Cannot flush inactive receiver");
+    struct fw_cdev_flush_iso flush = {.handle = f->context_handle};
+    return ioctl(f->rx_fd, FW_CDEV_IOC_FLUSH_ISO, &flush) < 0
+        ? system_fail(f, "FW_CDEV_IOC_FLUSH_ISO") : 0;
+}
+
+int p1_fw_rx_quiesce(P1Fw *f) {
+    if (f->rx_fd < 0 || !f->context_created || !f->running) return 0;
+    struct fw_cdev_stop_iso stop = {.handle = f->context_handle};
+    if (ioctl(f->rx_fd, FW_CDEV_IOC_STOP_ISO, &stop) < 0)
+        return system_fail(f, "FW_CDEV_IOC_STOP_ISO");
+#if defined(__linux__) && defined(__aarch64__)
+    if (f->audit_cache || f->audit_count) audit_stopped_slots(f);
+#endif
+    f->running = 0;
+    return 0;
+}
+
 int p1_fw_rx_stop(P1Fw *f) {
-    int result = 0;
+    int result = p1_fw_rx_quiesce(f);
     /* Caller first stops the camera. Closing the ISO fd destroys the context
      * and synchronizes its callbacks; mmap remains alive until after close. */
     if (f->rx_fd >= 0) {
-        if (f->context_created && f->running) {
-            struct fw_cdev_stop_iso stop = { .handle = f->context_handle };
-            if (ioctl(f->rx_fd, FW_CDEV_IOC_STOP_ISO, &stop) < 0)
-                result = system_fail(f, "FW_CDEV_IOC_STOP_ISO");
-#if defined(__linux__) && defined(__aarch64__)
-            else if (f->audit_cache || f->audit_count)
-                audit_stopped_slots(f);
-#endif
-        }
         /* Resource/context ownership is fd-scoped. Close also releases a
          * pending automatic reallocation, avoiding duplicate reservations. */
         if (close(f->rx_fd) < 0 && !result) result = system_fail(f, "close ISO fd");
@@ -577,7 +593,7 @@ int p1_fw_async_stop(P1Fw *f) {
 int p1_fw_async_start(P1Fw *f, uint64_t address, uint32_t length,
                       uint64_t *allocated, uint32_t *local_node_id) {
     if (!f->valid || f->async_fd >= 0) return fail(f, "Async receiver already open or generation invalid");
-    if (!length || length > 0xfc00 || address % 4 || length % 4 ||
+    if (!length || length > 0xfffc || address % 4 || length % 4 ||
         address >= (UINT64_C(1)<<48) || length > (UINT64_C(1)<<48)-address)
         return fail(f, "Invalid asynchronous local address range");
     f->async_fd = open(f->path, O_RDWR | O_CLOEXEC | O_NONBLOCK);

@@ -103,6 +103,18 @@ dependencies = [
  "anyhow",
  "cc",
  "libc",
+ "phaseone_raw_backend",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "phaseone_raw_backend"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

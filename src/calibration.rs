@@ -13,6 +13,8 @@ use crate::device::Device;
 pub const MAX_BLOCK: usize = 0xfc00;
 pub const MAX_CALIBRATION: usize = 32 * 1024 * 1024;
 pub const CALIBRATION_COMMAND: u16 = 0x2803;
+pub const IMAGE_INFO_COMMAND: u16 = phaseone_raw_backend::enhanced::IMAGE_INFO_COMMAND;
+const NATIVE_ASYNC_CAPACITY: u32 = 0xfffc;
 
 /// Session-scoped binding. Prepared before image RX starts, then immutable for
 /// every frame. A downloaded blob is not proof that all native correction
@@ -265,9 +267,17 @@ impl DownloadControlEncoder for LinuxDownloadEncoder {
         ensure!(region.offset<(1u64<<48) && (block.aligned as u64)<=(1u64<<48)-region.offset && block.aligned as u32<=region.length,"invalid allocated destination range");
         // SYS 0x12eb4..12ed0: (localNode<<16)|AR_Off_High; AR_Off_Low;
         // each quadlet is then big-endian on the wire.
-        let words=control_host_words([
+        let mut words=control_host_words([
             (region.local_node_id<<16)|((region.offset>>32)as u32),region.offset as u32],
             block,self.speed,self.request_log2_minus_two)?;
+        if block.command == IMAGE_INFO_COMMAND {
+            // P1C1394's command envelope advertises its full asynchronous
+            // receive region while Q4 retains this block's logical length.
+            ensure!(region.length >= NATIVE_ASYNC_CAPACITY
+                && u64::from(NATIVE_ASYNC_CAPACITY) <= (1u64<<48)-region.offset,
+                "ImageInfoBlock requires the native DLA receive capacity");
+            words[2]=(words[2]&0xffff0000)|NATIVE_ASYNC_CAPACITY;
+        }
         let mut output=[0;24];
         for (i,word) in words.iter().enumerate(){output[i*4..i*4+4].copy_from_slice(&word.to_be_bytes());}
         Ok(output)
@@ -276,7 +286,7 @@ impl DownloadControlEncoder for LinuxDownloadEncoder {
 /// Records evidenced from FUN102237d0, before its platform/wire conversion.
 /// `destination_words` are deliberately supplied by the verified backend.
 pub fn control_host_words(destination_words:[u32;2], block:DownloadBlock, speed:u8, request_log2_minus_two:u8)->Result<[u32;6]> {
-    ensure!(block.command==CALIBRATION_COMMAND,"unsupported calibration download command");
+    ensure!(matches!(block.command, CALIBRATION_COMMAND | IMAGE_INFO_COMMAND),"unsupported DLA download command");
     ensure!(speed<=7 && request_log2_minus_two<=15,"download speed/request encoding overflow");
     ensure!(block.sequence>0 && block.sequence<=block.total && block.actual>0 && block.aligned>=block.actual && block.aligned as usize<=MAX_BLOCK && block.aligned%4==0,"invalid download block");
     Ok([destination_words[0],destination_words[1],block.aligned as u32 | (((speed as u32)<<8 | (request_log2_minus_two as u32)<<4)<<16),
@@ -288,27 +298,44 @@ pub fn download<T:Transport,E:DownloadControlEncoder>(t:&mut T, identity:Calibra
 }
 pub fn download_with_progress<T:Transport,E:DownloadControlEncoder,F:FnMut(usize,usize,usize,usize)>(
     t:&mut T, identity:CalibrationIdentity, dla:u64, local_address:u64,
-    timeout:Duration, encoder:&E, mut progress:F,
+    timeout:Duration, encoder:&E, progress:F,
 )->Result<CalibrationCache> {
     ensure!(identity.length>0 && identity.length as usize<=MAX_CALIBRATION,"invalid calibration length");
+    let bytes=download_payload(t,dla,local_address,CALIBRATION_COMMAND,identity.length as usize,timeout,encoder,||false,progress)?;
+    CalibrationCache::new(identity,bytes)
+}
+
+pub(crate) fn download_payload<T:Transport,E:DownloadControlEncoder>(
+    t:&mut T, dla:u64, local_address:u64, command:u16, length:usize, timeout:Duration,
+    encoder:&E, cancelled:impl Fn()->bool, mut progress:impl FnMut(usize,usize,usize,usize),
+)->Result<Vec<u8>> {
+    ensure!(length>0 && length<=MAX_CALIBRATION,"invalid DLA payload length");
+    ensure!(matches!(command,CALIBRATION_COMMAND|IMAGE_INFO_COMMAND),"unsupported DLA download command");
+    ensure!(command!=IMAGE_INFO_COMMAND || length % 4 == 0,"unaligned ImageInfoBlock length");
     ensure!(timeout>Duration::ZERO && timeout<=Duration::from_secs(60),"download timeout outside supported bounds");
-    let length=identity.length as usize;let blocks=length.div_ceil(MAX_BLOCK);
+    let blocks=length.div_ceil(MAX_BLOCK);
     ensure!(blocks<=u16::MAX as usize,"too many download blocks");
-    let region=t.async_start(local_address, length.min(MAX_BLOCK).next_multiple_of(4) as u32)?;
+    ensure!(!cancelled(),"DLA download cancelled");
+    let status_address=dla.checked_add(0x18).context("DLACSR overflow")?;
     let generation=t.checked_generation()?;
-    let result=(||->Result<CalibrationCache>{
-        ensure!(region.length as usize >= length.min(MAX_BLOCK) && region.offset < (1u64<<48),"invalid allocated async region");
+    let capacity=if command==IMAGE_INFO_COMMAND {NATIVE_ASYNC_CAPACITY}
+        else {length.min(MAX_BLOCK).next_multiple_of(4) as u32};
+    let region=t.async_start(local_address,capacity)?;
+    let result=(||->Result<Vec<u8>>{
+        ensure!(region.length >= capacity && region.offset < (1u64<<48),"invalid allocated async region");
         let mut bytes=Vec::with_capacity(length);
         for n in 0..blocks {
-            ensure!(t.checked_generation()?==generation,"bus reset during calibration download");
+            ensure!(!cancelled(),"DLA download cancelled");
+            ensure!(t.checked_generation()?==generation,"bus reset during DLA download");
             let actual=(length-bytes.len()).min(MAX_BLOCK);let aligned=actual.next_multiple_of(4);
-            let b=DownloadBlock{command:CALIBRATION_COMMAND,sequence:(n+1)as u16,total:blocks as u16,actual:actual as u16,aligned:aligned as u16};
+            let b=DownloadBlock{command,sequence:(n+1)as u16,total:blocks as u16,actual:actual as u16,aligned:aligned as u16};
             let control=encoder.encode(region,b)?;
             t.write_block(dla,&control)?;
             let deadline=Instant::now()+timeout;let mut block=vec![0;aligned];let mut seen=vec![false;aligned];
             loop {
-                ensure!(t.checked_generation()?==generation,"bus reset during calibration download");
-                ensure!(Instant::now()<deadline,"calibration download block {} timed out",n+1);
+                ensure!(!cancelled(),"DLA download cancelled");
+                ensure!(t.checked_generation()?==generation,"bus reset during DLA download");
+                ensure!(Instant::now()<deadline,"DLA download block {} timed out",n+1);
                 if let Some(p)=t.async_next(aligned,10)? {
                     ensure!(p.meta.generation==generation && p.meta.length as usize==p.payload.len(),"invalid async calibration metadata");
                     let at=usize::try_from(p.meta.offset.checked_sub(region.offset).context("async write before allocated region")?)?;
@@ -318,7 +345,7 @@ pub fn download_with_progress<T:Transport,E:DownloadControlEncoder,F:FnMut(usize
                 }
                 // The camera may write just actual bytes; padding need not arrive.
                 if seen[..actual].iter().all(|x|*x) {
-                    let status=t.read(dla.checked_add(0x18).context("DLACSR overflow")?)? & 0xffff;
+                    let status=t.read(status_address)? & 0xffff;
                     ensure!(status<=1,"camera calibration download error status {status}");
                     if status==0 {break}
                 }
@@ -326,9 +353,15 @@ pub fn download_with_progress<T:Transport,E:DownloadControlEncoder,F:FnMut(usize
             bytes.extend_from_slice(&block[..actual]);
             progress(bytes.len(),length,n+1,blocks);
         }
-        CalibrationCache::new(identity,bytes)
+        ensure!(t.checked_generation()?==generation,"bus reset after DLA download");
+        Ok(bytes)
     })();
-    let cleanup=t.async_stop();match (result,cleanup){(Ok(v),Ok(()))=>Ok(v),(Err(e),_)=>Err(e),(Ok(_),Err(e))=>Err(e.context("release calibration receiver"))}
+    match (result,t.async_stop()) {
+        (Ok(bytes),Ok(()))=>Ok(bytes),
+        (Err(error),Ok(()))=>Err(error),
+        (Ok(_),Err(error))=>Err(error.context("release DLA receiver")),
+        (Err(error),Err(cleanup))=>Err(error.context(format!("release DLA receiver also failed: {cleanup:#}"))),
+    }
 }
 
 #[cfg(test)]

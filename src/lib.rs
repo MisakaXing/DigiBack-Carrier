@@ -1,5 +1,7 @@
 pub mod capture;
 pub mod device;
+pub mod enhanced_capture;
+mod enhanced_iiq;
 pub mod features;
 pub mod leaf_protocol;
 pub mod leaf_scsi;

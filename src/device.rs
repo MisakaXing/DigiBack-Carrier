@@ -18,6 +18,7 @@ pub struct Device {
     pub leaf_identity: Option<crate::leaf_protocol::LeafIdentity>,
     pub family: String,
     pub features: Option<FeatureSet>,
+    pub capture_protocol: Option<&'static str>,
     pub capability_error: Option<String>,
     pub feature_query_required: bool,
     pub back_info: Option<BackInfo>,
@@ -109,7 +110,7 @@ impl Device {
         let unit = (units.len() == 1).then(|| units[0]);
         let model_id = unit.and_then(|u| u.model_id);
         let found = model_id.and_then(registry::lookup);
-        let mut device = Self { device:path.into(), model: found.map(|m|m.name.clone()).unwrap_or_else(||"Unknown Phase One / IEEE1394 device".into()), model_id, serial:rom.serial.clone(), guid:rom.guid.clone(), recognized: found.is_some(), provider:found.map(|m|m.provider.clone()).unwrap_or_default(), identification_level:if found.is_some(){"model"}else{"unknown"}.into(), identity_source:"configuration-rom".into(), leaf_identity:None, family:found.map(|m|m.family.clone()).unwrap_or_default(), features:None, capability_error:None, feature_query_required:false, back_info:None, decimal_firmware_version:None, supported:false, support_reason: "Read-only until live capability and geometry checks pass; supported capture profile: LightPhase BB01 only".into(), iso_values:Vec::new(), factory_iso_values:found.map(|m|m.iso.clone()).unwrap_or_default(), generation, capabilities: None, csr_bases:unit.map(|u|u.csr_bases.clone()).unwrap_or_default(), rom };
+        let mut device = Self { device:path.into(), model: found.map(|m|m.name.clone()).unwrap_or_else(||"Unknown Phase One / IEEE1394 device".into()), model_id, serial:rom.serial.clone(), guid:rom.guid.clone(), recognized: found.is_some(), provider:found.map(|m|m.provider.clone()).unwrap_or_default(), identification_level:if found.is_some(){"model"}else{"unknown"}.into(), identity_source:"configuration-rom".into(), leaf_identity:None, family:found.map(|m|m.family.clone()).unwrap_or_default(), features:None, capture_protocol:None, capability_error:None, feature_query_required:false, back_info:None, decimal_firmware_version:None, supported:false, support_reason: "Read-only until live capability and geometry checks pass; supported capture profile: LightPhase BB01 only".into(), iso_values:Vec::new(), factory_iso_values:found.map(|m|m.iso.clone()).unwrap_or_default(), generation, capabilities: None, csr_bases:unit.map(|u|u.csr_bases.clone()).unwrap_or_default(), rom };
         device.identify_leaf_rom();
         Ok(device)
     }
@@ -273,6 +274,7 @@ impl Device {
         let cs = self.base("CSCSR")?;
         let cap44 = checked_read(transport, generation, cs + 0x44)?;
         let cap48 = checked_read(transport, generation, cs + 0x48)?;
+        self.capture_protocol = Some(if cap48 & (1 << 8) != 0 {"enhanced"} else {"legacy"});
         // Capture One 9 0x1022f260 always uses the decimal format for these
         // model IDs and otherwise chooses it with CSCSR48 bit 19.
         self.decimal_firmware_version = Some(matches!(self.model_id, Some(0x70..=0x72))
@@ -321,7 +323,11 @@ impl Device {
         }
         self.iso_values = features.iso.usable_values.clone();
         self.features = Some(features);
-        self.support_reason = "Model identified; feature controls use live capabilities; RAW capture implementation remains validated for LightPhase BB01 only".into();
+        self.support_reason = if self.capture_protocol == Some("enhanced") {
+            "Enhanced still acquisition is available from the CLI; the full display pipeline needs hardware validation".into()
+        } else {
+            "Model identified; board display capture is validated only for the implemented LightPhase/H25 profiles".into()
+        };
         if matches!(self.model_id,Some(0x42|0x50)) {
             let c = Capabilities {
                 cap44, cap48,

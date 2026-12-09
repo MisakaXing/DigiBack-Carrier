@@ -12,6 +12,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
 sha2 = "0.10"
+phaseone_raw_backend = { path = "raw-restart-20261115/backend" }
 
 [build-dependencies]
 cc = "1"

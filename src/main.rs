@@ -28,6 +28,10 @@ fn emit(mut value: Value) {
 fn described_device(device: &Device) -> Result<Value> {
     let mut value=serde_json::to_value(device)?;
     value.as_object_mut().context("device serialization")?.insert("decode_plan".into(),serde_json::to_value(phaseone::decode_profile::plan_for_device(device))?);
+    if phaseone::enhanced_capture::is_enhanced(device) {
+        value["capture_backend"] = json!("phase-one-enhanced");
+        value["capture_hardware_validated"] = json!(false);
+    }
     Ok(value)
 }
 fn options(args: &[String]) -> Result<BTreeMap<String, String>> {
@@ -248,6 +252,13 @@ fn main_command(args: &[String]) -> Result<()> {
             let output = Path::new(required(&opts, "--output")?);
             let mut native = Native::open(path)?;
             let d = Device::discover(&mut native, path)?;
+            if command == "capture" && phaseone::enhanced_capture::is_enhanced(&d) {
+                emit(phaseone::enhanced_capture::capture(
+                    &mut native, &d, opts.get("--iso").map(|_| iso), output,
+                    Duration::from_secs(timeout), emit,
+                )?);
+                return Ok(());
+            }
             if command == "capture-remote-once" {
                 phaseone::remote_capture::RemoteCaptureRequest::for_h25(&d)?;
             }
@@ -302,6 +313,14 @@ fn main_command(args: &[String]) -> Result<()> {
             let rearm_delay_ms = opts.get("--rearm-delay-ms")
                 .map(|s| s.parse::<u64>()).transpose()?
                 .unwrap_or(capture::DEFAULT_REARM_DELAY.as_millis() as u64);
+            if phaseone::enhanced_capture::is_enhanced(&d) {
+                emit(phaseone::enhanced_capture::listen(
+                    &mut native, &d, opts.get("--iso").map(|_| iso),
+                    Path::new(required(&opts, "--output")?), Duration::from_secs(timeout),
+                    frames, Duration::from_millis(rearm_delay_ms), emit,
+                )?);
+                return Ok(());
+            }
             let calibration_dir=phaseone::calibration::capture_calibration_directory(opts.get("--calibration-dir").map(String::as_str));
             let calibration=phaseone::calibration::prepare_capture(&mut native,&d,calibration_dir.as_deref(),emit);
             emit(capture::listen_with_calibration(

@@ -38,6 +38,8 @@
 
 原生加载器可在本目录用 `cc -O2 boot-splash.c -o boot-splash $(pkg-config --cflags --libs libdrm libjpeg x11) -lm` 构建。动画位置和时钟共享工程内的 `qt/boot_spinner.h`。板级服务引用 `/usr/local/lib/phaseone/boot-splash`、`/usr/local/lib/phaseone/boot-splash-x11` 和 `/usr/local/share/phaseone/boot-splash.jpg`。早期启动失败会交由 LightDM 继续启动。回退记录位于 `/userdata/phaseone/diagnostics/boot-ui-20261123/`，其中 `deploy-before` 保留旧显示助手。退出启动页时禁用 `phaseone-boot-splash.service`，移除对应的 LightDM 和 Xorg 配置、相机服务的 `111-boot-splash.conf`，再加载 systemd 配置。
 
+`95-phaseone-boot-splash.conf` 通过 LightDM 为 Xorg 加上 `-nocursor`，从 Xorg 启动时就隐藏系统指针。安装到 `/etc/lightdm/lightdm.conf.d/` 后，在下一次启动 Xorg 时生效。
+
 `route-dsi1` 仍缺少由 U-Boot 填入的 `logo,offset`。这套启动页由 Linux 接管后绘制。
 
 2026-11-23 泰山派在 2026.11.23-3 上完成两次重启。首次网络初始化超过原有的启动帧保留时间，已改为等待 X11 首帧后释放。最终启动记录包含 DRM 首帧、X11 接管、相机主页就绪和淡入完成。VOP 日志在交接期间没有第二次关闭、启用记录。HDMI 确认框的板端测试触发了取消、同意和断开流程。完整日志位于 `/userdata/phaseone/diagnostics/boot-ui-20261123/` 的 `boot-final.log`、`boot-final-panel.log` 和 `hdmi-postboot-check.log`。

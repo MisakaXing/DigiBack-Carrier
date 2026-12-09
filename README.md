@@ -7,7 +7,7 @@ DigiBack Carrier 是一个面向 Phase One FireWire 数码后背的 Linux ARM �
 - **拍摄与显影**：通过 Linux `/dev/fw*` 接收原始像素，支持单张和连续采集、ISO 和白平衡、显影及图库浏览。LightPhase BB01 和 H25 已有实机采集记录。
 - **板端应用**：支持 MIPI/HDMI、Wi-Fi 和热点、手机及电脑浏览器控制、全分辨率图库预览，以及内部存储和 SD 卡的 JSON 诊断报告。
 - **更新**：应用程序更新使用携带构建时间和 SHA-256 的 `.bin`，更新器先校验完整性，再切换版本。它保留上一版并在启动时执行失败恢复。
-- **Enhanced**：P45、P45+ 等后背走 Enhanced 路径。独立 RAW 后端已有部分协议和离线组包，板端完整采集尚待实现。型号识别和实际采集兼容性分别记录。
+- **Enhanced**：主采集 CLI 根据后背实时能力选择 Enhanced，可保存完整的传输图像和逐张 IIB，并为已识别格式输出 IIQ。P45、P45+ 等后背的实机采集和板端图形流程待验证。[Enhanced 收图说明](docs/ENHANCED_CAPTURE.md)
 
 ## 目录
 
