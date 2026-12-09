@@ -1322,6 +1322,7 @@ QFile pairedRaw(photoStem+".IIQ");
 check(pairedRaw.open(QIODevice::WriteOnly),"write paired IIQ fixture");pairedRaw.close();
 TouchShellControls c{};
 const bool updateUiTest=app.arguments().contains("--update-ui");
+bool updateFixtureWorkersIdle=true;
 if(updateUiTest){
     const bool light=app.arguments().contains("--light");prefs.setValue("lightTheme",light);prefs.sync();
     c.rollbackHostEntry=photos.filePath("rollback.py");c.updateVerifyHelper=photos.filePath("verify.py");c.updateSystemdRunner=photos.filePath("fake-systemd");
@@ -1358,6 +1359,7 @@ if (p/'changed-package').exists(): print('所选更新包已改变，请重新�
 (p/'applied').touch()
 )PY",true);
 }
+if(updateUiTest)c.workersIdle=[&]{return updateFixtureWorkersIdle;};
 int tapSoundEvents=0,wakeSoundEvents=0;
 c.sound=[&](const QString &event){
     if(event==SoundFeedback::Tap)++tapSoundEvents;
@@ -1849,10 +1851,27 @@ if(updateUiTest){
     click(QApplication::activeModalWidget(),"安装更新");checkEventually([&]{return QFile::exists(photos.filePath("applied"));},"explicit install uses original digest in protected command");
     checkEventually([&]{return btn(QApplication::activeModalWidget(),"关闭")!=nullptr;},"successful fake apply dismissible");click(QApplication::activeModalWidget(),"关闭");wait(100);
     rollback->click();dlg=QApplication::activeModalWidget();marker("stale");click(dlg,"确认回滚");
+    for(int tap=0;tap<20;++tap){
+        wait(125);auto *confirm=btn(dlg,"确认回滚");
+        if(!confirm||!confirm->property("rollbackDeferred").toBool())break;
+        confirm->click();
+    }
     checkEventually([&]{return btn(dlg,"完成")!=nullptr;},"stale rollback reports failure");
     check(!QFile::exists(photos.filePath("used")),"stale rollback cannot consume helper slot");click(dlg,"完成");wait(100);QFile::remove(photos.filePath("stale"));
     checkEventually([&]{return rollback->isEnabled();},"rollback status refreshed");
-    rollback->click();click(QApplication::activeModalWidget(),"确认回滚");
+    rollback->click();dlg=QApplication::activeModalWidget();check(dlg,"open verified rollback target");
+    updateFixtureWorkersIdle=false;click(dlg,"确认回滚");
+    auto *retryConfirm=btn(dlg,"确认回滚");check(retryConfirm&&retryConfirm->property("rollbackDeferred").toBool()
+        &&dlg->findChild<QLabel*>("updateSheetBody")->text().contains("稍候")&&!QFile::exists(photos.filePath("used")),
+        "busy rollback retains original confirmation and never invokes protected helper");
+    qInfo("Busy rollback reported; waiting alone must not invoke protected helper");
+    wait(180);check(!QFile::exists(photos.filePath("used")),"no automatic retry");
+    updateFixtureWorkersIdle=true;
+    for(int tap=0;tap<20;++tap){
+        wait(125);auto *confirm=btn(dlg,"确认回滚");if(!confirm)break;
+        confirm->click();if(!confirm->property("rollbackDeferred").toBool())break;
+    }
+
     checkEventually([&]{return previous->text().contains("无回滚包可用")&&!rollback->isVisible()&&active->text().contains("09-37");},"successful rollback consumes slot and updates current version");
     checkEventually([&]{return btn(QApplication::activeModalWidget(),"完成")!=nullptr;},"successful rollback dismissible");click(QApplication::activeModalWidget(),"完成");marker("sd-absent");
     checkEventually([&]{return list->count()==0&&!scan->isEnabled();},"media removal clears scan list");shot(root,"empty");

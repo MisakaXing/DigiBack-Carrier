@@ -128,7 +128,10 @@ public:
             if(complete){accept();return;}if(!busy)apply(this);
         });
     }
-    void loading(QString note){busy=true;glyph->hide();mark->setState(TouchSettings::StatusMark::Loading);
+    void defer(){glyph->hide();mark->setState(TouchSettings::StatusMark::Failure);
+        message->setText("当前暂不便回滚。请结束拍摄、保存或 USB 共享，或稍候再点确认。");
+        go->setProperty("rollbackDeferred",true);adjustSize();}
+    void loading(QString note){go->setProperty("rollbackDeferred",false);busy=true;glyph->hide();mark->setState(TouchSettings::StatusMark::Loading);
         warning->hide();message->setText(note);go->hide();cancel->hide();}
     void finish(bool ok,QString note){busy=false;complete=true;glyph->hide();warning->hide();
         mark->setState(ok?TouchSettings::StatusMark::Success:TouchSettings::StatusMark::Failure);
@@ -186,7 +189,7 @@ public:
             confirmation=new RollbackSheet(window(),from,to,
                 [this,from,to](RollbackSheet *d){
                     if(executing)return;
-                    if(!acquire()){d->finish(false,"请先结束拍摄、保存或 USB 共享，再尝试回滚。");return;}
+                    if(!acquire()){d->defer();return;}
                     executing=true;button->setEnabled(false);d->loading("正在回滚并检查软件，请勿关机…");
                     job.start("/usr/bin/python3",{"-I","-B",entry,"apply-rollback",from,to});
                 });
