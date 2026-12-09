@@ -420,7 +420,7 @@ class Store:
                 errors.append({'release': name, 'error': str(e)})
         return {'pruned': removed, 'cleanup_errors': errors}
 
-    def activate(self, release, check, health, service=None, progress=None):
+    def activate(self, release, check, health, service=None, progress=None, *, consume_previous=False):
         validate_argv(check)
         validate_argv(health)
         require(not self.transaction.exists() and not self.transaction.is_symlink(), 'pending transaction: run recover first')
@@ -439,6 +439,8 @@ class Store:
         if previous:
             self.verify_release(previous)
         require(old != release, 'release already active')
+        if consume_previous:
+            require(previous == release and old is not None, 'rollback target changed')
         if self.root == MANAGED_APP:
             require(service == 'phaseone-ts1f.service', 'managed update requires the viewer service')
             host('guard', release)
@@ -469,11 +471,14 @@ class Store:
             if self.root == MANAGED_APP:
                 host('disarm')
             raise
+        # Clear only eligibility; journal still contains both original pointers until commit.
+        if consume_previous:
+            self.switch('previous', None)
         self.transaction.unlink(); fsync_dir(self.root)
         if self.root == MANAGED_APP:
             host('disarm')
-        result = {'active': release, 'previous': old}
-        if old is not None:
+        result = {'active': release, 'previous': None if consume_previous else old}
+        if old is not None and not consume_previous:
             # The new current is healthy and the durable transaction is closed.
             # Cleanup is best effort and must not turn success into a rollback.
             try:
@@ -485,7 +490,7 @@ class Store:
     def rollback(self, check, health, service=None):
         previous = self.link('previous')
         require(previous is not None, 'no previous release')
-        return self.activate(previous, check, health, service)
+        return self.activate(previous, check, health, service, consume_previous=True)
 
 
 def host(action, *args):

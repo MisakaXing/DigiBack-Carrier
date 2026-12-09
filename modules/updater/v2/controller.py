@@ -70,7 +70,9 @@ def quiet():
   require(not poll.poll(850),'local input in use')
 def guard(r):
  pin(r); require(os.statvfs(A).f_bavail*os.statvfs(A).f_frsize>=4*1024**3,'after staging <4 GiB free')
- current=policy.rev('current');old=policy.rev('previous');pin(current);pin(old)
+ current=policy.rev('current');pin(current)
+ old=policy.rev('previous') if os.path.lexists(A/'previous') else None
+ if old is not None:pin(old)
  h=check_hardware();quiet()
  require(not (A/'transaction.json').exists(),'pending transaction')
  save('baseline.json',dict(**h,old=current,previous=old,next=r))

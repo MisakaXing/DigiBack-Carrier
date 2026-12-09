@@ -1585,7 +1585,10 @@ public:
         updateLayout->addLayout(scanStatus);
         updateLayout->addWidget(updatesFailure);
         updateLayout->addWidget(packages);
-        addPage("软件更新",updatePage);
+        auto *rollback=new RollbackPanel([this]{return acquireUpdate&&releaseUpdate&&acquireUpdate();},
+            [this]{if(releaseUpdate)releaseUpdate();},updatePage);
+        updateLayout->addWidget(rollback);
+        addPage("软件更新",updatePage,[rollback]{rollback->refresh();});
         logFeedback=details();
         logFailure=new FailureDisclosure;
         addPage("系统日志",section("导出当前启动日志",{internalLogs,sdLogs,feedbackRow("状态",logFeedback,&logMark),logFailure}));

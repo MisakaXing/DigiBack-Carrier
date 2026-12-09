@@ -920,10 +920,15 @@ static void checkGpuSweep(QWidget *root,QListView *list){
     const auto frames=counter(pageGpu,"drawFrames");
     const auto moving=shot();
     check(!moving.isNull(),"capture the open drag");
-    const auto diffPoint=QPoint(center.x(),root->height()-100);
-    check(snapshotPixel(moving,diffPoint)!=snapshotPixel(home,diffPoint)&&
-          snapshotPixel(moving,{center.x(),120})==snapshotPixel(home,{center.x(),120}),
-          "only the moving page covers home pixels");
+    int changed=0;
+    for(int y=root->height()-115;y<root->height()-10;y+=3)
+        for(int x=12;x<root->width()-12;x+=3){
+            const auto a=snapshotPixel(home,{x,y}),b=snapshotPixel(moving,{x,y});
+            if(qAbs(a.red()-b.red())+qAbs(a.green()-b.green())+qAbs(a.blue()-b.blue())>28)++changed;
+        }
+    qInfo("gallery open strip changed samples: %d",changed);
+    check(changed>40,"the moving page exposes a visible strip");
+    checkSameSurface(moving,home,QRect(20,100,root->width()-40,100),"uncovered home retains its pixels");
     touch.move(0,center-QPoint(0,200)).commit();
     wait(30);
     if(hardware)check(counter(pageGpu,"textureUploads")==uploads&&counter(pageGpu,"drawFrames")>frames,
@@ -956,6 +961,21 @@ static void checkGpuSweep(QWidget *root,QListView *list){
     checkEventually([&]{return rawScroller->state()==QScroller::Scrolling;},"gallery starts genuine release inertia");
     checkEventually([&]{return bar->value()>before;},"gallery keeps its release inertia");
     checkReleaseDraw(gridGpu,bar,gridReleaseOffset,gridReleaseFrames,"gallery grid draws on hardware GL after lift");
+    // Opt-in visual evidence pass: readbacks perturb gesture timing, so do
+    // not perform them in a cadence/latency run. The fixtures contain cyan
+    // thumbnails; checking draw counters alone also passes all-black frames.
+    if(hardware&&qEnvironmentVariableIntValue("PHASEONE_SWEEP_PIXELS")!=0){
+        const QImage frame=gridGpu->grabFramebuffer().convertToFormat(QImage::Format_RGB32);
+        int sampled=0,photoPixels=0;
+        for(int y=0;y<frame.height();y+=8)
+            for(int x=0;x<frame.width();x+=8){
+                const auto c=frame.pixel(x,y);
+                ++sampled;
+                if(qGreen(c)>qRed(c)+30&&qBlue(c)>qRed(c)+30)++photoPixels;
+            }
+        qInfo("album release FBO: sampled=%d colored=%d",sampled,photoPixels);
+        check(sampled>0&&photoPixels>sampled/100,"the moving gallery actually contains photograph pixels");
+    }
     rawScroller->stop();
     wait(190);
     auto *timeline=root->findChild<QWidget *>("galleryTimeline");
@@ -1119,7 +1139,7 @@ static void checkAlbumShell(QWidget *root,const QTemporaryDir &photos,bool windo
     const auto pixel=[](QWidget *widget,QPoint pos){return snapshotPixel(widget->grab().toImage(),pos);};
     checkEventually([&]{return root->property("currentPage")=="gallery"&&model->photoCount()==25;},
                      "open the real shell gallery on a populated source");
-    if(gpuSweep){checkGpuSweep(root,list);return;}
+    if(gpuSweep){setLight(qEnvironmentVariableIntValue("PHASEONE_SWEEP_LIGHT")!=0);checkGpuSweep(root,list);return;}
     if(windowTouch&&qEnvironmentVariableIsSet("PHASEONE_BOARD_ALBUM_GESTURE_ONLY")){
         root->resize(720,960);root->move(20,45);root->raise();root->activateWindow();wait(210);
         const int row=model->months().last().row;
@@ -1409,6 +1429,10 @@ if sys.argv[1:2] == ["--startup"] and pending.exists():
 if Path(__file__).with_name("battery-driver-missing").exists():
     print(json.dumps({"error": "charger IC unavailable"}))
     sys.exit(0)
+override = Path(__file__).with_name("battery-complete-override")
+if override.is_file():
+    print(override.read_text())
+    sys.exit(0)
 connected = not Path(__file__).with_name("battery-unplugged").exists()
 if sys.argv[1:2] == ["--calibrate-voltage"]:
     if connected:
@@ -1696,6 +1720,7 @@ if(batteryProtectionTest.isEmpty())root->show();
      delete root;
      return 0;
  }
+#include "diagnostic_motion_scenario.inc"
 if(batteryRuntimeTest){
     QPushButton *capsule=nullptr;
     for(auto *candidate:root->findChildren<QPushButton*>())
@@ -1736,6 +1761,27 @@ if(batteryRuntimeTest){
     checkEventually([&]{return labelIs("续航不足 10 分钟");},"show the short-runtime label");
     check(QFile::remove(unplugged),"restore charging input");
     checkEventually([&]{return labelIs("估算中");},"charging clears a previous discharge estimate");
+    delete root;
+    return 0;
+}
+if(qEnvironmentVariableIsSet("PHASEONE_BATTERY_COMPLETE_UI_TEST")){
+    QPushButton *capsule=nullptr;
+    for(auto *candidate:root->findChildren<QPushButton*>())
+        if(candidate->accessibleName()=="电池")capsule=candidate;
+    check(capsule,"find battery capsule");
+    const auto override=photos.filePath("battery-complete-override");
+    const auto expect=[&](const QByteArray &sample,const QString &prefix,const char *message){
+        writeTemperatureFile(override,sample);
+        checkEventually([&]{return capsule->accessibleDescription().startsWith(prefix);},message,15000);
+    };
+    expect(R"JSON({"connected":true,"complete":true,"charging":false,"charge_milliwatts":0})JSON",
+           "— 电池","a completion bit with missing SoC cannot synthesize 100 percent");
+    expect(R"JSON({"connected":true,"complete":false,"hardware_terminated":true,"millivolts":11147,"estimate":27,"soc_estimate":27,"charging":false,"charge_milliwatts":0})JSON",
+           "27% 电池","chip termination below target does not imply full");
+    expect(R"JSON({"connected":true,"complete":false,"hardware_terminated":true,"soc_unreliable":true,"millivolts":11147,"estimate":27,"status":"芯片报告充电结束 · 满电未确认","charge_milliwatts":0})JSON",
+           "— 电池 · 芯片报告充电结束 · 满电未确认","invalidated SoC is not replaced with a voltage-only estimation");
+    expect(R"JSON({"connected":true,"complete":true,"hardware_terminated":true,"millivolts":12670,"estimate":98,"soc_estimate":100,"charging":false,"charge_milliwatts":0})JSON",
+           "100% 电池 · 已充满","a confirmed full pack keeps its valid SoC");
     delete root;
     return 0;
 }

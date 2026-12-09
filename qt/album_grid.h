@@ -219,7 +219,9 @@ public:
         if(content.isEmpty())tiles.clear();
         else for(int i=content.top()/tileHeight;i<=content.bottom()/tileHeight;++i)tiles.remove(i);
         if(!repaint||(!content.isEmpty()&&!content.intersects(viewport()->rect().translated(0,verticalOffset()))))return;
-        if(gpu&&gpu->isVisible())drawGpuScroll();
+        if(gpu&&gpu->isVisible()){
+            if(!drawGpuScroll()){finishGpuScroll();viewport()->update();}
+        }
         else viewport()->update();
     }
     QRect visualRect(const QModelIndex &index)const override{
@@ -282,7 +284,7 @@ protected:
     void scrollContentsBy(int,int)override{
         if(GpuCompositionLayer::availablePlatform()&&viewport()->isVisible()&&drawGpuScroll())
             gpuIdle.start(150);
-        else viewport()->update();
+        else {finishGpuScroll();viewport()->update();}
     }
     void updateGeometries()override{
         // Qt can call this before the resize timer has captured the old
@@ -352,7 +354,7 @@ private:
     }
     bool drawGpuScroll(){
         if(!gpu){
-            gpu=new GpuCompositionLayer(viewport());
+            gpu=new GpuCompositionLayer(viewport(),GpuCompositionLayer::Mode::PreparedOpaque);
             gpu->setObjectName("galleryGridGpu");
             gpu->onFallback=[this]{finishGpuScroll();viewport()->update();};
         }
@@ -381,7 +383,7 @@ private:
             }
             quads.append({*tile,strip.translated(0,-scroll)});
         }
-        return gpu->present(bounds,background,std::move(quads));
+        return gpu->presentOpaque(bounds,background,std::move(quads));
     }
     void paintRows(QPainter &painter,const QRect &dirty)const{
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -534,7 +536,7 @@ private:
     void updateVisual(){
         if(!GpuCompositionLayer::availablePlatform()||!isVisible()||dates.size()<2){update();return;}
         if(!gpu){
-            gpu=new GpuCompositionLayer(this);
+            gpu=new GpuCompositionLayer(this,GpuCompositionLayer::Mode::PreparedOpaque);
             gpu->setObjectName("galleryTimelineGpu");
             gpu->onFallback=[this]{update();};
         }
@@ -558,7 +560,7 @@ private:
             paintThumb(painter,dragging);
         }
         const QRect target(QPoint(width()/2-radius,yFor(current)-radius),thumbSize);
-        if(gpu->present(rect(),palette().color(QPalette::Window),{{track,rect()},{thumb,target}}))
+        if(gpu->presentOpaque(rect(),palette().color(QPalette::Window),{{track,rect()},{thumb,target}}))
             gpuIdle.start(140);
         else update();
     }

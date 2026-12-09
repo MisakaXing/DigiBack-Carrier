@@ -2,7 +2,7 @@
 
 #include "display_paths.h"
 #include "operation_feedback.h"
-#include "settings_list.h"
+
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -244,20 +244,26 @@ public:
     explicit DiagnosticHistory(QWidget *owner):CardDialog(owner,"诊断记录",1250,false){
         setAttribute(Qt::WA_DeleteOnClose);
         pages=new QStackedWidget;
-        reports=new SettingsList(nullptr,true);
+        // A masked dialog on an uncomposited X11 display must not acquire a
+        // native GL child midway through a drag. Keep both pages on the same
+        // backing store, including the gaps exposed by kinetic scrolling.
+        reports=new QListWidget;
+        reports->setUniformItemSizes(true);
         reports->setObjectName("diagnosticReportList");
         reports->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         reports->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         reports->setWordWrap(true);
         reports->setSelectionMode(QAbstractItemView::NoSelection);
         const bool light=TouchSettings::lightTheme(owner);
+        const QString canvas=light?QStringLiteral("#f7f8fa"):QStringLiteral("#222224");
         reports->setSpacing(5);
-        reports->setStyleSheet(QString("QListWidget{background:transparent;border:0} QListWidget::item{color:transparent} "
+        reports->setStyleSheet(QString("QListWidget{background:%3;border:0} QListWidget::item{color:transparent} "
             "QFrame#reportCard{border-radius:16px;background:%1;border:1px solid %2}")
-            .arg(light?"#f2f4f7":"#2b3037",light?"#d8dfe7":"#424a54"));
-        detail=new SettingsDocument<QTextBrowser>;
+            .arg(light?"#f2f4f7":"#2b3037",light?"#d8dfe7":"#424a54",canvas));
+        detail=new QTextBrowser;
         detail->setFrameShape(QFrame::NoFrame);
-        detail->setStyleSheet("QTextBrowser{background:transparent;border:none;font-size:23px}");
+        detail->setStyleSheet(QString("QTextBrowser{background:%1;color:%2;border:none;font-size:23px}")
+            .arg(canvas,light?"#20242a":"#f2f4f7"));
         detail->document()->setDocumentMargin(16);
         detail->document()->setDefaultStyleSheet(QString("a{color:%1;text-decoration:none} h3{margin-top:18px} p{margin:7px 0}").arg(light?"#0865ae":"#79bfff"));
         detail->setOpenLinks(false);
@@ -273,6 +279,12 @@ public:
         detail->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard);
         detail->setContextMenuPolicy(Qt::NoContextMenu);
         for(auto *view:{reports->viewport(),detail->viewport()}){
+            QPalette vp=view->palette();
+            vp.setColor(QPalette::Base,QColor(canvas));
+            vp.setColor(QPalette::Window,QColor(canvas));
+            view->setPalette(vp);
+            view->setBackgroundRole(QPalette::Base);
+            view->setAutoFillBackground(true);
             view->setAttribute(Qt::WA_AcceptTouchEvents);
             view->installEventFilter(this);
         }

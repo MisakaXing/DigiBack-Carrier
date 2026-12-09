@@ -69,3 +69,62 @@ public:
         if(process.state()!=QProcess::NotRunning){process.kill();process.waitForFinished(1000);}
     }
 };
+
+// The rollback slot belongs to the host updater, not the running viewer or the SD card.
+class RollbackPanel final : public QWidget {
+    QLabel *status;
+    QPushButton *button;
+    QProcess job;
+    QString active, previous, entry;
+    std::function<bool()> acquire;
+    std::function<void()> release;
+    QPointer<TouchSettings::OperationDialog> confirmation;
+    bool executing=false;
+    void done(bool ok){
+        const auto raw=job.readAllStandardOutput();
+        const auto error=QString::fromUtf8(job.readAllStandardError()).trimmed().right(280);
+        const auto obj=QJsonDocument::fromJson(raw).object();
+        if(executing){
+            executing=false;release();
+            if(confirmation)confirmation->finish(ok,ok?QStringLiteral("已完成回滚"):QStringLiteral("回滚未完成。")+error);
+            refresh();return;
+        }
+        active=obj["active"].toString();previous=obj["previous"].toString();
+        const bool valid=ok&&!active.isEmpty()&&(obj["previous"].isNull()||!previous.isEmpty())&&obj.contains("previous");
+        if(!valid){previous.clear();status->setText("无法核验回滚包，请重新打开软件更新");}
+        else status->setText(previous.isEmpty()?QStringLiteral("无回滚包可用"):QStringLiteral("可回滚版本：")+previous);
+        button->setEnabled(valid&&!previous.isEmpty());button->setVisible(valid&&!previous.isEmpty());
+    }
+public:
+    RollbackPanel(std::function<bool()> begin,std::function<void()> end,QWidget *parent=nullptr,
+                  QString hostEntry="/opt/phaseone/update-v2/entry.py")
+        :QWidget(parent),entry(std::move(hostEntry)),acquire(std::move(begin)),release(std::move(end)){
+        auto *box=new QVBoxLayout(this);box->setContentsMargins(0,0,0,0);
+        status=new QLabel;status->setObjectName("rollbackStatus");status->setWordWrap(true);
+        status->setTextFormat(Qt::PlainText);box->addWidget(status);
+        button=new TouchAction("回滚到此版本");button->setObjectName("rollbackAction");
+        TouchSettings::sizeAction(button);button->hide();box->addWidget(button);
+        connect(&job,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,
+            [this](int code,QProcess::ExitStatus exit){done(code==0&&exit==QProcess::NormalExit);});
+        connect(&job,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){if(e==QProcess::FailedToStart)done(false);});
+        connect(button,&QPushButton::clicked,this,[this]{
+            if(previous.isEmpty()||executing||confirmation)return;
+            const auto from=active,to=previous;
+            confirmation=new TouchSettings::OperationDialog(window(),"回滚软件",
+                QString("从 %1 回滚到 %2？照片和设置将保留。成功后不再提供本次回滚包。").arg(from,to),"确认回滚",
+                [this,from,to](TouchSettings::OperationDialog *d){
+                    if(executing)return;
+                    if(!acquire()){d->finish(false,"请先结束拍摄、保存或 USB 共享，再尝试回滚。");return;}
+                    executing=true;button->setEnabled(false);d->loading("正在回滚并检查软件，请勿关机…");
+                    job.start("/usr/bin/python3",{"-I","-B",entry,"apply-rollback",from,to});
+                });
+            confirmation->open();
+        });
+    }
+    void refresh(){
+        if(executing||job.state()!=QProcess::NotRunning)return;
+        button->hide();previous.clear();status->setText("正在核验回滚版本…");
+        job.start("/usr/bin/python3",{"-I","-B",entry,"rollback-info"});
+    }
+    ~RollbackPanel() override {job.disconnect(this);if(confirmation)delete confirmation.data();}
+};

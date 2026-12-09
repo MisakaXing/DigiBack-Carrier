@@ -180,6 +180,29 @@ def apply_source(opener, name, expected, notify):
         return release
 
 
+def rollback_info(store):
+    # Caller holds the same nonblocking lock used by every update frontend.
+    engine.require(not store.transaction.exists() and not store.transaction.is_symlink(), '更新事务尚未结束')
+    active, previous = store.link('current'), store.link('previous')
+    engine.require(active is not None and active != previous, '版本指针无效')
+    if previous:
+        if store.root == engine.MANAGED_APP:
+            engine.host('pin', previous)
+        store.verify_release(previous)
+    return dict(active=active, previous=previous)
+
+
+def rollback_operation(current=None, previous=None):
+    store=engine.Store(engine.MANAGED_APP,BOARD,ARCH)
+    with store.lock():
+        result=rollback_info(store)
+        if current is None:return result
+        engine.require(previous and result == dict(active=current,previous=previous),'可回滚版本已改变，请重新打开软件更新')
+        subprocess.run(['systemctl','is-active','--quiet','phaseone-update-recover.service'],check=True)
+        fixed=['/usr/bin/python3','-B','/opt/phaseone/update-v2/check_runtime.py','{release}']
+        return store.rollback(fixed+['--offline'],fixed,SERVICE)
+
+
 def apply_sd(name, expected, notify):
     return apply_source(sd_source,name,expected,notify)
 
@@ -239,7 +262,17 @@ def main():
     apply.add_argument("digest")
     for name in ('apply-file','work-file','work-sd'):
         q=sub.add_parser(name);q.add_argument('name');q.add_argument('digest')
+    sub.add_parser('rollback-info')
+    for cmd in ('apply-rollback','work-rollback'):
+        q=sub.add_parser(cmd);q.add_argument('active');q.add_argument('previous')
     a = p.parse_args()
+    if a.cmd=='rollback-info':
+        print(json.dumps(rollback_operation()));return 0
+    if a.cmd=='apply-rollback':
+        engine.token(a.active);engine.token(a.previous)
+        return durable('rollback',a.active,a.previous)
+    if a.cmd=='work-rollback':
+        print(json.dumps(rollback_operation(a.active,a.previous)));return 0
     if a.cmd == "pack":
         m = pack(a.source,a.output,a.release)
         print(json.dumps({"release":m["release"],"built_at":m["built_at"],"files":len(m["files"])}))

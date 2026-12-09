@@ -421,11 +421,30 @@ def protocol():
     return protocol_reading()["label"]
 
 
-def charge_state(present, phase, battery_milliamps):
+def confirmed_full(sample, phase):
+    # A hardware termination is not a fuel gauge. Use the verified pack profile,
+    # live VREG, battery ADC and terminal current. This check never writes registers.
+    if not sample["connected"] or phase != 7:
+        return False
+    target = sample.get("charge_target_millivolts")
+    raw = sample.get("adc_millivolts")
+    voltage = sample.get("millivolts")
+    current = sample.get("battery_milliamps")
+    if any(type(v) is not int for v in (target, raw, voltage, current)):
+        return False
+    if not (-20 <= current <= 120 and all(abs(v - target) <= 300 for v in (raw, voltage))):
+        return False
+    try:
+        return (read(0x01, 2) & VREG_MASK) * VREG_STEP_MV == target
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
+def charge_state(present, phase, battery_milliamps, complete=False):
     if not present:
         return "电池供电", False
     if phase == 7:
-        return "已充满", False
+        return ("已充满" if complete else "芯片报告充电结束 · 满电未确认"), False
     names = ["已接入 · 未充电", "涓流充电", "预充电", "恒流充电", "恒压充电",
              "状态未知", "补充充电", "已充满"]
     charging_phase = phase in (1, 2, 3, 4, 6)
@@ -440,7 +459,7 @@ def sample(*, startup=False):
     status, stage = read_charger(0x1b, 2)
     present = bool(status & CHARGER_INPUT_MASK)
     phase = stage >> 5
-    result = {"connected": present, "complete": present and phase == 7,
+    result = {"connected": present, "charger_phase": phase, "hardware_terminated": present and phase == 7,
               "calibration_allowed": not bool(status & CHARGER_INPUT_MASK),
               "protocol": protocol() if present else "未接入"}
     if present:
@@ -455,10 +474,18 @@ def sample(*, startup=False):
         result.update(measurements)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         result["battery_adc_error"] = str(error)
+    result["complete"] = confirmed_full(result, phase)
     soc = estimate_soc(result)
     if soc is not None:
-        result["soc_estimate"] = soc
-    label, charging = charge_state(present, phase, result.get("battery_milliamps"))
+        target = result.get("charge_target_millivolts")
+        volts = (result.get("adc_millivolts"), result.get("millivolts"))
+        if (soc == 100 and not result["complete"] and type(target) is int
+                and all(type(v) is int and v < target - 300 for v in volts)):
+            # Don't invent a replacement percentage from a loaded terminal voltage.
+            result["soc_unreliable"] = True
+        else:
+            result["soc_estimate"] = soc
+    label, charging = charge_state(present, phase, result.get("battery_milliamps"), result["complete"])
     result.update(status=label, charging=charging,
                   external_power_only=present and not charging and not result["complete"])
     return result

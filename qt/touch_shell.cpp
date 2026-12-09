@@ -673,7 +673,9 @@ class Shell:public QWidget {
             battery->batteryRuntimeText=runtime;
             battery->update();
         }
-        const QString status=outlet?(full?QString("已充满"):QString("外部供电")):settingsBattery->text();
+        const bool terminationUnconfirmed=state["hardware_terminated"].toBool()&&!full;
+        const QString status=outlet&&!terminationUnconfirmed
+            ?(full?QString("已充满"):QString("外部供电")):settingsBattery->text();
         QString description=battery->title+" 电池 · "+status;
         if(!runtime.isEmpty())description+=" · "+runtime;
         battery->setAccessibleDescription(description);
@@ -4094,9 +4096,12 @@ public:
                 return;
             }
             batteryState=v;
-            const bool full=v["complete"].toBool()&&(!valid||estimate>=20);
-            // Display charge tracking independently of the live voltage used for protection.
-            battery->batteryPercent=v["soc_estimate"].toInt(full?100:valid?estimate:-1);
+            // The helper only sets complete after validating the charge and voltage.
+            // Do not manufacture 100% when the independent SoC reading is absent.
+            const bool full=v["connected"].toBool()&&v["complete"].toBool();
+            const int tracked=v["soc_estimate"].toInt(-1);
+            battery->batteryPercent=v["soc_unreliable"].toBool()?-1:
+                tracked>=0&&tracked<=100?tracked:valid?estimate:-1;
             battery->title=battery->batteryPercent>=0?QString::number(battery->batteryPercent)+"%":"—";
             const QString state=v["status"].toString("暂未获取状态");
             battery->detail="电池";

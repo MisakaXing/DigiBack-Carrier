@@ -29,7 +29,7 @@ class BatteryTelemetryTest(unittest.TestCase):
 
     def test_disconnect_overrides_last_charge_phase(self):
         for connected, phase, complete, charging in [
-                (True, 3, False, True), (True, 7, True, False),
+                (True, 3, False, True), (True, 7, False, False),
                 (False, 7, False, False), (True, 0, False, False)]:
             with self.subTest(connected=connected, phase=phase), \
                     patch.object(adc, "read", return_value=8), \
@@ -44,6 +44,37 @@ class BatteryTelemetryTest(unittest.TestCase):
                 self.assertEqual(maintain.called, connected)
                 self.assertEqual(state["estimate"], 71)
 
+    def test_full_requires_phase_and_consistent_measurements(self):
+        ok = dict(connected=True, charge_target_millivolts=12700, adc_millivolts=12683,
+                  millivolts=12683, battery_milliamps=0)
+        with patch.object(adc, "read", return_value=1270):
+            self.assertTrue(adc.confirmed_full(ok, 7))
+            self.assertFalse(adc.confirmed_full(ok, 3))
+            for bad in (dict(connected=False), dict(millivolts=11147, adc_millivolts=11147),
+                        dict(millivolts=None), dict(battery_milliamps=None),
+                        dict(charge_target_millivolts=None), dict(adc_millivolts=11147),
+                        dict(battery_milliamps=500), dict(battery_milliamps=-250)):
+                with self.subTest(bad=bad):
+                    self.assertFalse(adc.confirmed_full(dict(ok, **bad), 7))
+        with patch.object(adc, "read", return_value=1200):
+            self.assertFalse(adc.confirmed_full(ok, 7))
+        with patch.object(adc, "read", side_effect=OSError()):
+            self.assertFalse(adc.confirmed_full(ok, 7))
+
+    def test_stale_persisted_full_is_unknown_at_low_pack_voltage(self):
+        self.soc.write_text(json.dumps(dict(percent=100, time=50, connected=True, current=0)))
+        with patch.object(adc, "check_chip"), patch.object(adc, "protocol"), \
+                patch.object(adc, "read_charger", return_value=bytes([7, 3 << 5])), \
+                patch.object(adc, "maintain_charger_configuration", return_value=12700), \
+                patch.object(adc, "battery_measurements", return_value=dict(adc_millivolts=11147,
+                             millivolts=11147, estimate=28, battery_milliamps=0)), \
+                patch.object(adc.time, "monotonic", return_value=55):
+            sample = adc.sample()
+            self.assertTrue(sample["soc_unreliable"])
+            self.assertFalse(sample["complete"])
+            self.assertNotIn("soc_estimate", sample)
+            self.assertEqual(json.loads(self.soc.read_text())["percent"], 100)
+
     def test_active_protocol_ignores_capability_bits(self):
         for bits, name in [(0x88, "USB PD"), (0x18, "USB PD EPR"), (4, "QC 3.0"),
                            (2, "QC 2.0"), (1, "BC 1.2"), (0x60, "无快充协议")]:
@@ -55,7 +86,7 @@ class BatteryTelemetryTest(unittest.TestCase):
                 (3, 0, 0, 0, "电池没有在充电", True),
                 (3, -120, 0, 1440, "电池没有在充电", True),
                 (3, 415, 4980, 0, "恒流充电", False),
-                (7, 0, 0, 0, "已充满", False)]:
+                (7, 0, 0, 0, "芯片报告充电结束 · 满电未确认", True)]:
             registers = {0x14: 0x20, 0x2f: 0, 0x2e: 0x80, 0x3b: 12000, 0x33: current}
             with self.subTest(phase=phase, current=current), \
                     patch.object(adc, "check_chip"), \
