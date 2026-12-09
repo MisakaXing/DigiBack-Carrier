@@ -1774,14 +1774,20 @@ if(qEnvironmentVariableIsSet("PHASEONE_BATTERY_COMPLETE_UI_TEST")){
         writeTemperatureFile(override,sample);
         checkEventually([&]{return capsule->accessibleDescription().startsWith(prefix);},message,15000);
     };
-    expect(R"JSON({"connected":true,"complete":true,"charging":false,"charge_milliwatts":0})JSON",
-           "— 电池","a completion bit with missing SoC cannot synthesize 100 percent");
     expect(R"JSON({"connected":true,"complete":false,"hardware_terminated":true,"millivolts":11147,"estimate":27,"soc_estimate":27,"charging":false,"charge_milliwatts":0})JSON",
            "27% 电池","chip termination below target does not imply full");
     expect(R"JSON({"connected":true,"complete":false,"hardware_terminated":true,"soc_unreliable":true,"millivolts":11147,"estimate":27,"status":"芯片报告充电结束 · 满电未确认","charge_milliwatts":0})JSON",
            "— 电池 · 芯片报告充电结束 · 满电未确认","invalidated SoC is not replaced with a voltage-only estimation");
     expect(R"JSON({"connected":true,"complete":true,"hardware_terminated":true,"millivolts":12670,"estimate":98,"soc_estimate":100,"charging":false,"charge_milliwatts":0})JSON",
            "100% 电池 · 已充满","a confirmed full pack keeps its valid SoC");
+    writeTemperatureFile(override,R"JSON({"connected":true,"complete":true,"charging":false,"charge_milliwatts":0})JSON");
+    wait(3900);
+    check(capsule->accessibleDescription().startsWith("100% 电池 · 已充满"),
+          "a transient incomplete sample retains the last verified UI");
+    checkEventually([&]{return capsule->accessibleDescription().contains("无法读取充电芯片");},
+                    "a sustained loss expires the previous data",12000);
+    expect(R"JSON({"connected":false,"complete":false,"soc_unreliable":true,"millivolts":11147,"estimate":27,"status":"电池供电"})JSON",
+           "— 电池 · 电池供电","recovery after unplug does not display contradicted charge");
     delete root;
     return 0;
 }

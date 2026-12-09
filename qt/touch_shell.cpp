@@ -599,6 +599,8 @@ class Shell:public QWidget {
     QProcess batteryAdc,powerProc,displayPoll;
     ApplianceSettings *advanced=nullptr;
     QJsonObject batteryState;
+    BatteryTelemetryDebounce batteryTelemetry;
+    QElapsedTimer lastBatterySample;
     QTimer *batteryTimer=nullptr,*hardwareTimer=nullptr;
     bool displayAwake=true,sleepPowerCut=false,cutRetried=false;
     bool displayWasOff=false,ignoreDisplayPoll=false,displayCommandOn=false;
@@ -679,6 +681,9 @@ class Shell:public QWidget {
         QString description=battery->title+" 电池 · "+status;
         if(!runtime.isEmpty())description+=" · "+runtime;
         battery->setAccessibleDescription(description);
+    }
+    void batterySampleFailed(){
+        if(batteryTelemetry.unavailable())batteryUnavailable();
     }
     void batteryUnavailable(){
         // A missing charger IC/helper is not an unplug or a 0% battery.
@@ -4085,23 +4090,27 @@ public:
                 if(!brightnessWriteFailed)screenText->setText("亮度暂不可用");
             }
         });
-        connect(&batteryAdc,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this]{
-            auto v=QJsonDocument::fromJson(batteryAdc.readAllStandardOutput()).object();
+        connect(&batteryAdc,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this](int code,QProcess::ExitStatus status){
+            const auto stdoutPayload=batteryAdc.readAllStandardOutput();
+            const auto v=(code==0&&status==QProcess::NormalExit)?QJsonDocument::fromJson(stdoutPayload).object():QJsonObject{};
             const int estimate=v["estimate"].toInt(-1);
-            const bool valid=v["connected"].isBool()&&estimate>=0&&estimate<=100;
+            const bool valid=v["connected"].isBool()&&estimate>=0&&estimate<=100&&
+                v["millivolts"].isDouble()&&v["millivolts"].toInt()>0;
             protectBattery(valid?estimate:-1,v["millivolts"].toInt());
-            if(!v["connected"].isBool()){
-                batteryUnavailable();
+            if(!valid){
+                batterySampleFailed();
                 if(!c.startupBatteryReady)finishBatteryStartup();
                 return;
             }
+            batteryTelemetry.success();
+            lastBatterySample.start();
             batteryState=v;
             // The helper only sets complete after validating the charge and voltage.
             // Do not manufacture 100% when the independent SoC reading is absent.
             const bool full=v["connected"].toBool()&&v["complete"].toBool();
             const int tracked=v["soc_estimate"].toInt(-1);
             battery->batteryPercent=v["soc_unreliable"].toBool()?-1:
-                tracked>=0&&tracked<=100?tracked:valid?estimate:-1;
+                tracked>=0&&tracked<=100?tracked:qMin(estimate,99);
             battery->title=battery->batteryPercent>=0?QString::number(battery->batteryPercent)+"%":"—";
             const QString state=v["status"].toString("暂未获取状态");
             battery->detail="电池";
@@ -4115,7 +4124,7 @@ public:
             if(valid||!c.startupBatteryReady)finishBatteryStartup();
         });
         connect(&batteryAdc,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error){
-            if(error==QProcess::FailedToStart){batteryUnavailable();if(!c.startupBatteryReady)finishBatteryStartup();}
+            if(error==QProcess::FailedToStart){protectBattery(-1,0);batterySampleFailed();if(!c.startupBatteryReady)finishBatteryStartup();}
         });
         connect(&powerProc,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,[this]{powerResult();});
         connect(&powerProc,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error){if(error==QProcess::FailedToStart)powerResult();});
@@ -4124,9 +4133,11 @@ public:
         connect(&batteryAdc,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),
             this,[batteryDeadline](int,QProcess::ExitStatus){batteryDeadline->stop();});
         connect(batteryDeadline,&QTimer::timeout,this,[this]{
-            if(batteryAdc.state()!=QProcess::NotRunning){batteryUnavailable();batteryAdc.kill();}
+            if(batteryAdc.state()!=QProcess::NotRunning){batteryAdc.kill();}
         });
         auto readBattery=[this]{
+            if(!batteryState.isEmpty()&&lastBatterySample.isValid()&&lastBatterySample.elapsed()>=10000)
+                batteryUnavailable();
             if(batteryAdc.state()!=QProcess::NotRunning||criticalBatteryScreen)return;
             QStringList args{qEnvironmentVariable("PHASEONE_BATTERY_HELPER",QCoreApplication::applicationDirPath()+"/../share/tools/battery_adc.py")};
             if(startupBatteryCheck)args<<"--startup";

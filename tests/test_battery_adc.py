@@ -75,6 +75,24 @@ class BatteryTelemetryTest(unittest.TestCase):
             self.assertNotIn("soc_estimate", sample)
             self.assertEqual(json.loads(self.soc.read_text())["percent"], 100)
 
+    def test_contradicted_full_survives_adc_dropouts_and_plug_transition(self):
+        self.soc.write_text(json.dumps(dict(percent=100, time=50, connected=True, current=0)))
+        good = dict(connected=True, charge_target_millivolts=12700, complete=True,
+                    millivolts=12650, adc_millivolts=12650, estimate=100, battery_milliamps=0)
+        cases = [
+            (good, False),
+            (dict(good, complete=False, millivolts=12200, adc_millivolts=12200), False),
+            (dict(good, connected=False, complete=False, millivolts=11147, adc_millivolts=11147), True),
+            (dict(connected=False, complete=False), True),
+            (dict(good, complete=False, millivolts=12500, adc_millivolts=12500), True),
+            (good, False),
+        ]
+        for i, (reading, unreliable) in enumerate(cases):
+            with self.subTest(i=i):
+                candidate = dict(reading)
+                self.assertEqual(adc.estimate_soc(candidate, now=52+i*2), 99 if unreliable else 100)
+                self.assertEqual(candidate.get("soc_unreliable", False), unreliable)
+
     def test_active_protocol_ignores_capability_bits(self):
         for bits, name in [(0x88, "USB PD"), (0x18, "USB PD EPR"), (4, "QC 3.0"),
                            (2, "QC 2.0"), (1, "BC 1.2"), (0x60, "无快充协议")]:

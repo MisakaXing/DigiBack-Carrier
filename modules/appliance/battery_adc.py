@@ -148,7 +148,7 @@ def _smooth_discharge(raw, state):
     return round(power)
 
 
-def apply_charge_voltage():
+def configured_charge_target():
     try:
         profile = json.loads(CHARGE_PROFILE.read_text())
     except FileNotFoundError:
@@ -161,6 +161,13 @@ def apply_charge_voltage():
             or not 3000 <= target <= min(maximum, 18800) or target % VREG_STEP_MV):
         raise RuntimeError("充电目标电压超出电池规格或不符合寄存器步进")
 
+    return target
+
+
+def apply_charge_voltage():
+    target = configured_charge_target()
+    if target is None:
+        return None
     code = target // VREG_STEP_MV
     if read(0x01, 2) & VREG_MASK != code:
         if read(0x0a) & 0xc0 != 0x80:
@@ -381,8 +388,35 @@ def estimate_soc(sample, *, now=None):
                 percent += min(elapsed / 20, max(0., 100 - percent))
 
     percent = max(0., min(100., percent))
+    # Latch a contradicted full estimate across missing ADC samples and plug changes.
+    # Clear it only on confirmed full or when the coulomb estimate drops clearly below 100%.
+    unreliable = bool(previous.get("soc_unreliable"))
+    if sample["complete"] or percent <= 98:
+        unreliable = False
+    else:
+        target = sample.get("charge_target_millivolts")
+        if type(target) is not int:
+            try:
+                target = configured_charge_target()
+            except (OSError, RuntimeError):
+                target = None
+        volts = (sample.get("adc_millivolts"), sample.get("millivolts"))
+        if all(type(v) is int for v in volts):
+            if type(target) is int:
+                # Beyond the full-confirmation band plus normal post-charge relaxation.
+                unreliable |= max(volts) < target - 600
+            else:
+                # No charge profile: use only a strongly contradictory existing 3S curve.
+                unreliable |= estimate(max(volts)) <= 75
+    witnessed_full = bool(sample["complete"] or previous.get("witnessed_full"))
+    if unreliable or round(percent) < 100:
+        witnessed_full = bool(sample["complete"])
+    if unreliable:
+        sample["soc_unreliable"] = True
     snapshot = {"percent": percent, "time": now, "current": current, "connected": connected,
-                "complete": sample["complete"], "rest_seconds": rest_seconds, "full_seconds": full_seconds}
+                "complete": sample["complete"], "rest_seconds": rest_seconds,
+                "full_seconds": full_seconds, "soc_unreliable": unreliable,
+                "witnessed_full": witnessed_full}
     # A missed poll can use the two measured endpoints once a new reading arrives.
     if current is None and same_source and elapsed <= MAX_INTEGRATION_GAP and type(previous_current) is int:
         snapshot.update(time=previous["time"], current=previous_current)
@@ -397,7 +431,7 @@ def estimate_soc(sample, *, now=None):
                 temporary.unlink(missing_ok=True)
     except OSError:
         pass
-    return round(percent)
+    return min(round(percent), 100 if witnessed_full else 99)
 
 
 def protocol_reading():
@@ -476,15 +510,8 @@ def sample(*, startup=False):
         result["battery_adc_error"] = str(error)
     result["complete"] = confirmed_full(result, phase)
     soc = estimate_soc(result)
-    if soc is not None:
-        target = result.get("charge_target_millivolts")
-        volts = (result.get("adc_millivolts"), result.get("millivolts"))
-        if (soc == 100 and not result["complete"] and type(target) is int
-                and all(type(v) is int and v < target - 300 for v in volts)):
-            # Don't invent a replacement percentage from a loaded terminal voltage.
-            result["soc_unreliable"] = True
-        else:
-            result["soc_estimate"] = soc
+    if soc is not None and not result.get("soc_unreliable"):
+        result["soc_estimate"] = soc
     label, charging = charge_state(present, phase, result.get("battery_milliamps"), result["complete"])
     result.update(status=label, charging=charging,
                   external_power_only=present and not charging and not result["complete"])

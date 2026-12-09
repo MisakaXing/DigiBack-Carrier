@@ -121,3 +121,11 @@ public:
         return {flow, displayedMinutes};
     }
 };
+
+// Count failed samples, not clock ticks (a single helper timeout is one failure).
+struct BatteryTelemetryDebounce {
+    int failures=0;
+    bool known=false;
+    void success(){failures=0;known=true;}
+    bool unavailable(){return !known||++failures>=3;}
+};
