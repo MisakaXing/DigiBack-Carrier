@@ -2974,9 +2974,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             section("供电状态",{row("充电状态",settingsBattery),row("电池组电压",settingsVoltage),row("握手协议",settingsProtocol)})});
         auto *ftp=section("FTP 服务器",{action("添加 FTP 服务器",[this]{albumSharing->addFtp();})});
         addModule("无线","radio","#007aff",advanced->wirelessSections(ftp));
-        auto volumes=advanced->storageSections();
-        volumes.prepend(section("照片",{action("存储位置与 USB 访问",[this]{storageQuick();})}));
-        addModule("存储","storage","#4c70a3",volumes);
+        addModule("存储","storage","#4c70a3",advanced->storageSections());
         addModule("声音","sound","#a65976",{
             section("设备提示音",{row("开启声音",new Switch(soundMaster)),
                 row("按键点击时",preferenceSwitch("按键点击时",SoundFeedback::Tap)),

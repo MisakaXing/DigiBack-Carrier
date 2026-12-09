@@ -2777,6 +2777,11 @@ for(auto *button:settings->findChildren<QPushButton*>())
 check(fixtureContents("settings-input").startsWith("wifi-connect {")&&fixtureContents("settings-input").contains("Fixture Wi-Fi"),"wifi selection passes configuration to the service");
  check(root->grab().save(snapshotPath("phaseone-settings-wireless-1920.png")),"wireless settings screenshot");
 settingButton("存储")->click();
+for(auto *button:settings->findChildren<QPushButton*>())
+    check(!button->text().contains("存储位置与 USB 访问"),
+          "storage settings does not duplicate the homepage storage/USB action");
+check(hasSettingsText("容量与可用空间")&&hasSettingsText("照片卷"),
+      "storage settings retains its capacity and volume status");
 auto *format=settingButton("格式化 SD 卡");
 checkEventually([&]{return format->isEnabled();},"SD format enabled for present idle card");
 check(format->minimumHeight()>=108&&format->property("touchSettingsAction").toBool(),
