@@ -1344,8 +1344,8 @@ public:
         auto *available=new QLabel("附近网络");
         available->setObjectName("settingsSection");
         wifiScanButton->setObjectName("wirelessScan");
-        wifiScanButton->setMinimumHeight(63);wifiScanButton->setFixedWidth(220);
-        knownWifiEntry->setMinimumHeight(63);knownWifiEntry->setFixedWidth(190);
+        wifiScanButton->setMinimumHeight(100);wifiScanButton->setFixedWidth(220);
+        knownWifiEntry->setMinimumHeight(100);knownWifiEntry->setFixedWidth(190);
         networkHeading->addWidget(available,1);
         networkHeading->addWidget(wifiScanButton);
         networkHeading->addWidget(knownWifiEntry);

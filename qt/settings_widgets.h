@@ -81,12 +81,41 @@ inline QWidget *pickerStack(const QString &name,QWidget *control) {
     return w;
 }
 
+// SettingsScroll handles native touch on an entire settingsRow. Dialogs and
+// mouse users reach this fallback only outside the actual switch surface.
+class SwitchTapRow final : public QWidget {
+    QPointer<QCheckBox> control;
+    QPoint origin;
+    bool armed=false;
+public:
+    explicit SwitchTapRow(QCheckBox *button):control(button){}
+protected:
+    void mousePressEvent(QMouseEvent *e) override {
+        armed=e->button()==Qt::LeftButton && control && control->isEnabled();
+        origin=e->pos();
+        if(armed)e->accept();else QWidget::mousePressEvent(e);
+    }
+    void mouseMoveEvent(QMouseEvent *e) override {
+        if((e->pos()-origin).manhattanLength()>=QApplication::startDragDistance())armed=false;
+        QWidget::mouseMoveEvent(e);
+    }
+    void mouseReleaseEvent(QMouseEvent *e) override {
+        const bool tap=armed && e->button()==Qt::LeftButton && rect().contains(e->pos())
+            && (e->pos()-origin).manhattanLength()<QApplication::startDragDistance();
+        armed=false;
+        if(tap && control && control->isEnabled()){control->click();e->accept();}
+        else QWidget::mouseReleaseEvent(e);
+    }
+};
 inline QWidget *row(const QString &name, QWidget *control) {
-    auto *w = new QWidget;
+    auto *toggle=qobject_cast<QCheckBox*>(control);
+    QWidget *w=toggle?static_cast<QWidget*>(new SwitchTapRow(toggle)):new QWidget;
     w->setObjectName("settingsRow");
     auto *layout = new QHBoxLayout(w);
-    layout->setContentsMargins(26, 7, 22, 7);
-    layout->addWidget(new QLabel(name, w), 1);
+    layout->setContentsMargins(26, toggle?0:7, toggle?8:22, toggle?0:7);
+    auto *label=new QLabel(name,w);
+    if(toggle)label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    layout->addWidget(label,1);
     layout->addWidget(control);
     w->setMinimumHeight(100);
     return w;
@@ -141,7 +170,7 @@ public:
         :source(source),interaction(interaction){
         setAccessibleName(source->text());
         setFocusPolicy(Qt::StrongFocus);
-        setFixedSize(94, 62);
+        setFixedSize(122, 100);
         setChecked(source->isChecked());
         connect(this,&QCheckBox::toggled,source,&QCheckBox::setChecked);
         connect(source,&QCheckBox::toggled,this,&QCheckBox::setChecked);
@@ -162,6 +191,7 @@ protected:
     bool hitButton(const QPoint &p) const override {return rect().contains(p);}
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
+        p.translate((width()-94)/2,(height()-62)/2);
         p.setRenderHint(QPainter::Antialiasing);
         if(window()->property("albumDialog").toBool()){
             const AlbumTheme theme{lightTheme(this)};
