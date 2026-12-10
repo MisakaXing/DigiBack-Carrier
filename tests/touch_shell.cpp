@@ -1322,6 +1322,11 @@ QFile pairedRaw(photoStem+".IIQ");
 check(pairedRaw.open(QIODevice::WriteOnly),"write paired IIQ fixture");pairedRaw.close();
 TouchShellControls c{};
 const bool updateUiTest=app.arguments().contains("--update-ui");
+const bool settingsCapsulesTest=app.arguments().contains("--settings-capsules");
+if(settingsCapsulesTest){
+    prefs.setValue("lightTheme",app.arguments().contains("--light"));
+    prefs.sync();
+}
 bool updateFixtureWorkersIdle=true;
 if(updateUiTest){
     const bool light=app.arguments().contains("--light");prefs.setValue("lightTheme",light);prefs.sync();
@@ -1798,7 +1803,7 @@ if(thermalProtectionTest){
     setCpuTemperature(79000);
 }
 root=createTouchShell(c);root->resize(1920,1080);
-if(updateUiTest&&app.arguments().contains("--compact"))root->resize(1280,720);
+if((updateUiTest||settingsCapsulesTest)&&app.arguments().contains("--compact"))root->resize(1280,720);
 QWidget updateNativeOwner;
 if(updateUiTest){
     // Match Viewer::setCentralWidget(shell), not a standalone themed window:
@@ -1816,6 +1821,55 @@ if(batteryProtectionTest.isEmpty())root->show();
      delete root;
      return 0;
  }
+if(settingsCapsulesTest){
+    const auto namedButton=[&](const QString &name)->QPushButton*{
+        for(auto *button:root->findChildren<QPushButton*>())
+            if(button->isVisible()&&(button->text()==name||button->accessibleName()==name))return button;
+        return nullptr;
+    };
+    for(auto *sc:root->findChildren<QShortcut*>())
+        if(sc->key()==QKeySequence("Ctrl+Down"))QMetaObject::invokeMethod(sc,"activated");
+    checkEventually([&]{return root->property("currentPage")=="settings";},"open settings");
+    wait(380);
+    auto *camera=namedButton("相机");
+    check(camera,"find Camera settings category");
+    touchTap(camera,camera->rect().center());
+    wait(400);
+    check(root->property("lightTheme").toBool()==app.arguments().contains("--light"),"verify appearance");
+    check(!namedButton("接收状态"),"Camera settings does not duplicate the homepage work capsule");
+    const auto visibleLabel=[&](const QString &name)->QLabel*{
+        for(auto *label:root->findChildren<QLabel*>())
+            if(label->isVisible()&&label->text()==name)return label;
+        return nullptr;
+    };
+    auto *backAndIso=namedButton("后背与感光度");
+    auto *photosLabel=visibleLabel("照片输出");
+    check(backAndIso&&photosLabel,"Camera settings retain back controls and photo output");
+    const int gap=photosLabel->mapTo(root,QPoint()).y()-backAndIso->mapTo(root,QPoint(0,backAndIso->height())).y();
+    check(gap>0&&gap<88,"photo output follows back controls without an empty row");
+    const auto prefix=QString("settings-capsules-%1-%2").arg(app.arguments().contains("--light")?"light":"dark").arg(root->width());
+    check(root->grab().save(snapshotPath(prefix+".png")),"save Camera settings frame");
+    auto *quick=root->findChild<QWidget*>("quickPanel");
+    check(quick&&!quick->isVisible(),"no capsule opens when entering Camera settings");
+    QWidget *viewport=nullptr;
+    for(auto *parent=backAndIso->parentWidget();parent;parent=parent->parentWidget())
+        if(parent->property("settingsTouchScroll").toBool()){
+            viewport=static_cast<QScrollArea*>(parent)->viewport();
+            break;
+        }
+    check(viewport,"find actual Settings touch viewport");
+    touchTap(viewport,backAndIso->mapTo(viewport,backAndIso->rect().center()));
+    checkEventually([&]{return quick->isVisible();},"unique advanced back controls still open");
+    const auto escape=[&]{QKeyEvent evt(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(root,&evt);};
+    escape();escape();
+    checkEventually([&]{return root->property("currentPage")=="home";},"return to home");
+    auto *work=namedButton("待拍摄");
+    check(work,"home work capsule remains available");
+    QTest::mouseClick(work,Qt::LeftButton);
+    checkEventually([&]{return quick->isVisible();},"home work capsule opens");
+    delete root;
+    return 0;
+}
 if(updateUiTest){
     const QString prefix=QString("update-%1-%2-").arg(root->property("lightTheme").toBool()?"light":"dark").arg(root->width());
     auto shot=[&](QWidget *w,QString token){wait(150);check(w->grab().save(snapshotPath(prefix+token+".png")),"save update UI frame");};
