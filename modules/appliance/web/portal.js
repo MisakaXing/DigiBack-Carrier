@@ -2,6 +2,14 @@
 
 const $ = id => document.getElementById(id);
 const modes = [["continuous", "连续"], ["single", "单张"], ["off", "关闭后背"]];
+// Until the board supplies an explicit preference, follow this browser's OS.
+const systemTheme = window.matchMedia?.("(prefers-color-scheme: light)");
+let boardLight;
+function applyTheme() {
+  document.body.dataset.theme = (boardLight ?? systemTheme?.matches) ? "light" : "dark";
+}
+systemTheme?.addEventListener?.("change", applyTheme);
+applyTheme();
 let paired = false;
 let awaitingPairedState = false;
 let visible = location.hash === "#album" ? "album" : "capture";
@@ -90,6 +98,8 @@ async function api(path, data, controller = new AbortController()) {
 
 function session(active) {
   if (!active) {
+    boardLight = undefined;
+    applyTheme();
     awaitingPairedState = false;
     clearOperationUnknown();
   }
@@ -537,7 +547,10 @@ function render(next, fromBoard = false) {
   const photoActive = fresh && !captureView && ["接收 RAW", "保存照片", "转码 JPEG", "生成预览"].includes(state.work);
   const photoFailed = !captureView && ["接收失败", "照片处理失败"].includes(state.work);
   const modeLabel = state.mode === "continuous" ? "连续拍摄" : state.mode === "off" ? "关闭后背" : "单张拍摄";
-  document.body.dataset.theme = home.light ? "light" : "dark";
+  if (fromBoard && typeof home.light === "boolean") {
+    boardLight = home.light;
+    applyTheme();
+  }
   $("back-title").textContent = home.back_title || state.model || "未连接";
   $("back-detail").textContent = home.back_detail || balance + "\nISO " + iso;
   $("work-title").textContent = photoActive || photoFailed ? state.work : modeLabel;
