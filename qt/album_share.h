@@ -196,7 +196,10 @@ private:
             const QString folder=result["folder"].toString();
             QString receipt=hasReceipt?QString("已发送 %1 个文件至 %2%3").arg(files).arg(remoteOrigin,folder):QString();
             const QString why=result.value("error").toString("未收到有效的传输完成回执，请检查目的地。");
-            message=ok?receipt:(receipt.isEmpty()?why:why+"\n"+receipt);
+            if(ok&&operation){
+                operation->setTransferDestination(remoteOrigin+folder);
+                message=QString("已发送 %1 个文件").arg(files);
+            }else message=ok?receipt:(receipt.isEmpty()?why:why+"\n"+receipt);
         }
         if(action=="remote-send"&&operation){
             if(cancelSend && !ok)message="已取消发送。已完成的文件会保留，请检查目标文件夹。";

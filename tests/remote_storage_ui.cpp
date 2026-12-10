@@ -402,8 +402,8 @@ print(json.dumps(result))
                 auto bounds=QRect(cancel->mapTo(dialog,QPoint()),cancel->size());
                 require(dialog->rect().contains(bounds)&&cancel->visibleRegion().contains(cancel->rect()),
                         "cancel is fully within visible dialog without scrolling");
-                require(cancel->parentWidget()->parentWidget()==dialog,
-                        "cancel is a pinned footer action");
+                require(cancel->parentWidget()==m->parentWidget(),
+                        "cancel lives within the same card as progress");
             }
             for(const auto *label:dialog->findChildren<QLabel*>()){
                 const auto text=label->text();
@@ -431,7 +431,14 @@ print(json.dumps(result))
     auto *mark=outcome?outcome->findChild<QWidget*>("operationMark"):nullptr;
     require(mark&&mark->property("operationState").toInt()==((fail||cancelRun)?TouchSettings::StatusMark::Failure:TouchSettings::StatusMark::Success),
             "partial failure returned with exit code zero must not display success");
+    if(qEnvironmentVariableIsSet("SEND_RENDER")){QEventLoop settled;QTimer::singleShot(320,&settled,&QEventLoop::quit);settled.exec();auto *done=button(outcome,"完成");qInfo()<<"completion parents"<<done->parentWidget()->objectName()<<done->parentWidget()->parentWidget()->objectName()<<done->geometry()<<outcome->size();outcome->grab().save(qEnvironmentVariable("SEND_RENDER"));}
     auto *inlineStatus=outcome->findChild<QLabel*>("transferStatus");
+    auto *done=button(outcome,"完成");
+    require(done&&mark&&done->parentWidget()==mark->parentWidget()&&
+            qAbs(mark->mapTo(outcome,mark->rect().center()).x()-outcome->width()/2)<=1,
+            "completion button and centrally placed checkmark occupy the same surface");
+    require(outcome->rect().contains(QRect(done->mapTo(outcome,QPoint()),done->size()))&&
+            done->visibleRegion().contains(done->rect()),"the entire completion button is visible");
     require(inlineStatus&&inlineStatus->isVisible()&&outcome->findChild<QLabel*>("transferDestination")->isVisible(),
             "target and outcome remain on the same visible card");
     require(!button(outcome,"查看详情"),"no separate details affordance for a remote send");

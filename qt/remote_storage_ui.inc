@@ -603,6 +603,7 @@ private:
         auto *open=remoteButton(bar,"打开","remoteOpenFolder");
         auto *ok=remoteButton(bar,"存到这里","remoteChooseFolder",true);
         connect(back,&QPushButton::clicked,&d,&QDialog::reject);
+        QObject requestScope;
         QString current,attempt;int generation=0;QPointer<QProcess> activeBrowse,activeConflict;
         QJsonObject conflictPlan;QString conflictChoice;
         auto scopedPath=[&](const QString &relative){QString base=server["directory"].toString("/");
@@ -620,7 +621,7 @@ private:
             path->setPath(server["name"].toString()+"  ›  "+scopedPath(relative));ok->setEnabled(false);
             ready=false;clearChoice();create->setEnabled(false);list->clear();refresh->setEnabled(false);status->setStyleSheet({});status->setText("正在读取文件夹…");
             up->setEnabled(!relative.isEmpty());root->setEnabled(!relative.isEmpty());
-            activeBrowse=request(&d,"remote-browse",{{"server",server["id"]},{"folder",relative}},[&,token,relative](QJsonObject r){
+            activeBrowse=request(&requestScope,"remote-browse",{{"server",server["id"]},{"folder",relative}},[&,token,relative](QJsonObject r){
                 if(generation!=token)return;
                 refresh->setEnabled(true);
                 if(r.contains("error")||!r["folders"].isArray()||r["folder"].toString()!=relative){
@@ -633,27 +634,7 @@ private:
                 const bool writableLocation=!r["namespace_root"].toBool();
                 status->setText(!writableLocation?"请选择共享并点「打开」。":list->count()?"轻点选择，双击打开；也可存到当前位置。":"此目录没有子文件夹，可以存到这里。");
                 create->setEnabled(writableLocation);
-                if(!writableLocation)return;
-                if(!data["selected"].isArray()){ok->setEnabled(true);return;}
-                QJsonObject check=data;check["server"]=server["id"];check["folder"]=relative;
-                status->setText("正在检查同名文件…");
-                activeConflict=request(&d,"remote-conflicts",check,[&,token](QJsonObject plan){
-                    if(generation!=token)return;
-                    const auto rows=plan["conflicts"].toArray();
-                    bool valid=plan["conflicts"].isArray()&&rows.size()<=4000;
-                    for(const auto &v:rows){
-                        const auto o=v.toObject();
-                        if(o["name"].toString().isEmpty()||(plan["can_replace"].toBool()&&o["token"].toString().isEmpty())){valid=false;break;}
-                    }
-                    if(plan.contains("error")||!valid){
-                        status->setText(plan["error"].toString("无法确认是否有同名文件，请刷新重试。"));
-                        return;
-                    }
-                    conflictPlan=plan;
-                    status->setText(rows.isEmpty()?"没有同名文件，可以存到这里。":
-                        QString("发现 %1 个同名文件，点「存到这里」后选择处理方式。").arg(rows.size()));
-                    ok->setEnabled(true);
-                });
+                ok->setEnabled(writableLocation);
             });
         };
         connect(up,&QPushButton::clicked,&d,[&]{int n=attempt.lastIndexOf('/');browse(n<0?QString():attempt.left(n));});
@@ -712,13 +693,48 @@ private:
         });
         connect(ok,&QPushButton::clicked,&d,[&]{
             if(!ready||!ok->isEnabled())return;
-            if(!conflictPlan["conflicts"].toArray().isEmpty()){
-                conflictChoice=remoteConflictChoice(&d,conflictPlan);
-                if(conflictChoice.isEmpty())return;
-            }
-            d.accept();
+            if(!data["selected"].isArray()){d.accept();return;}
+            const int token=++generation;
+            const auto location=current;
+            const auto hint=status->text();
+            const auto setChecking=[&](bool busy){
+                ready=!busy;
+                list->setEnabled(!busy);ok->setEnabled(!busy);
+                create->setEnabled(!busy);refresh->setEnabled(!busy);
+                up->setEnabled(!busy&&!current.isEmpty());root->setEnabled(!busy&&!current.isEmpty());
+                open->setEnabled(!busy&&!chosen.isEmpty());
+            };
+            setChecking(true);
+            conflictPlan={};conflictChoice.clear();
+            status->setStyleSheet({});status->setText("正在检查同名文件…");
+            QJsonObject check=data;check["server"]=server["id"];check["folder"]=location;
+            activeConflict=request(&requestScope,"remote-conflicts",check,[&,token,location,hint,setChecking](QJsonObject plan){
+                if(generation!=token||current!=location||!d.isVisible()||d.property("sheetLeaving").toBool())return;
+                const auto rows=plan["conflicts"].toArray();
+                bool valid=plan["conflicts"].isArray()&&rows.size()<=4000;
+                for(const auto &v:rows){
+                    const auto o=v.toObject();
+                    if(o["name"].toString().isEmpty()||(plan["can_replace"].toBool()&&o["token"].toString().isEmpty())){valid=false;break;}
+                }
+                if(plan.contains("error")||!valid){
+                    status->setStyleSheet("color:#d34f4f");
+                    status->setText(plan["error"].toString("无法确认是否有同名文件。")+" 请再次点「存到这里」重试。");
+                    setChecking(false);return;
+                }
+                if(!rows.isEmpty()){
+                    const auto policy=remoteConflictChoice(&d,plan);
+                    if(generation!=token||!d.isVisible()||d.property("sheetLeaving").toBool())return;
+                    if(policy.isEmpty()){status->setText(hint);setChecking(false);return;}
+                    conflictChoice=policy;
+                }
+                conflictPlan=std::move(plan);
+                d.accept();
+            });
         });
-        browse("");if(d.exec()!=QDialog::Accepted)return false;
+        browse("");const int decision=d.exec();++generation;
+        if(activeConflict&&activeConflict->state()!=QProcess::NotRunning)activeConflict->kill();
+        if(activeBrowse&&activeBrowse->state()!=QProcess::NotRunning)activeBrowse->kill();
+        if(decision!=QDialog::Accepted)return false;
         data["server"]=server["id"];data["folder"]=current;
         data.remove("conflict_policy");data.remove("approved_conflicts");
         if(!conflictChoice.isEmpty()){

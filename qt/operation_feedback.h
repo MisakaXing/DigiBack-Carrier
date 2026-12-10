@@ -508,41 +508,52 @@ public:
     OperationDialog(QWidget *parent,const QString &title,const QString &description,const QString &action,
                     std::function<void(OperationDialog*)> submitted,bool destructive=true,bool holdToConfirm=false,
                     int width=760,bool pinButtons=false,const QString &transferSelection={})
-        :CardDialog(parent,title,width),inlineTransfer(pinButtons){
+        :CardDialog(parent,title,width,!pinButtons),inlineTransfer(pinButtons){
+        const bool compact=parent&&parent->width()<=1400;
+        auto *surface=body->parentWidget();
+        const bool light=lightTheme(this);
+        auto setPixels=[](QLabel *label,int size,bool bold=false){
+            auto font=label->font();font.setPixelSize(size);font.setBold(bold);label->setFont(font);
+        };
         if(inlineTransfer){
+            surface->setStyleSheet(QString("QWidget#dialogCard{background:%1;border:1px solid %2;border-radius:32px;} QLabel{color:%3;}")
+                .arg(light?"#f9fbfe":"#22272f",light?"#c9d6e6":"#435161",light?"#18212b":"#f2f4f6"));
+            body->setContentsMargins(compact?32:44,compact?26:36,compact?32:44,compact?30:40);
+            body->setSpacing(compact?16:22);
             auto *heading=qobject_cast<QLabel*>(body->itemAt(0)->widget());
-            if(heading)heading->setAlignment(Qt::AlignHCenter);
-            auto *destination=new QLabel(DisplayPaths::text(description),this);
+            if(heading){heading->setAlignment(Qt::AlignHCenter);setPixels(heading,compact?38:46,true);}
+            auto *summary=new QFrame(surface);
+            summary->setObjectName("transferSummary");
+            summary->setStyleSheet(QString("QFrame#transferSummary{background:%1;border:1px solid %2;border-radius:22px;}")
+                .arg(light?"#e7f1ff":"#203954",light?"#c8dcf2":"#436282"));
+            auto *line=new QVBoxLayout(summary);
+            line->setContentsMargins(20,12,20,12);line->setSpacing(5);
+            auto *destination=new QLabel(DisplayPaths::text(description),summary);
+            transferDestination=destination;
             destination->setObjectName("transferDestination");
+            destination->setStyleSheet(lightTheme(this)?"color:#113557;":"color:#eaf3ff;");
             destination->setTextFormat(Qt::PlainText);destination->setWordWrap(true);
             destination->setAlignment(Qt::AlignCenter);
-            if(heading)destination->setFont(heading->font());
-            body->addWidget(destination);
-            auto *selection=new QLabel(transferSelection,this);
+            setPixels(destination,compact?25:30,true);
+            line->addWidget(destination);
+            auto *selection=new QLabel(transferSelection,summary);
             selection->setTextFormat(Qt::PlainText);
-            selection->setObjectName("panelNote");selection->setAlignment(Qt::AlignCenter);
-            body->addWidget(selection);
+            selection->setObjectName("transferSelection");
+            selection->setStyleSheet(lightTheme(this)?"color:#345878;":"color:#c0d3e8;");selection->setAlignment(Qt::AlignCenter);
+            setPixels(selection,compact?22:26);
+            line->addWidget(selection);
+            body->addWidget(summary);
         }
-        mark=new StatusMark(this,81);
+        mark=new StatusMark(surface,inlineTransfer?(compact?70:94):81);
         mark->setObjectName("operationMark");
-        auto *statusRow=inlineTransfer?new QHBoxLayout:nullptr;
-        if(statusRow){
-            statusRow->setSpacing(20);statusRow->addStretch(1);
-            auto policy=mark->sizePolicy();policy.setRetainSizeWhenHidden(true);mark->setSizePolicy(policy);
-            statusRow->addWidget(mark,0,Qt::AlignVCenter);
-        }else body->addWidget(mark,0,Qt::AlignHCenter);
-        message=new QLabel(inlineTransfer?QString("等待发送"):DisplayPaths::text(description),this);
-        if(inlineTransfer)message->setObjectName("transferStatus");
+        body->addWidget(mark,0,Qt::AlignHCenter);
+        message=new QLabel(inlineTransfer?QString("等待发送"):DisplayPaths::text(description),surface);
+        if(inlineTransfer){message->setObjectName("transferStatus");setPixels(message,compact?27:33,true);}
         message->setWordWrap(true);
         message->setTextFormat(Qt::PlainText);
         message->setAlignment(Qt::AlignCenter);
-        message->setMinimumHeight(66);
-        if(statusRow){
-            message->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
-            statusRow->addWidget(message,5);
-            statusRow->addStretch(1);
-            body->addLayout(statusRow);
-        }else body->addWidget(message);
+        message->setMinimumHeight(inlineTransfer?(compact?76:88):66);
+        body->addWidget(message);
         detail=new ErrorDetails(this);
         body->addWidget(detail);
         auto *buttons=new QHBoxLayout;
@@ -565,13 +576,26 @@ public:
         cancel->setAutoDefault(false);
         confirm->setAutoDefault(false);
         for(auto *b:{cancel,confirm}){
-            b->setMinimumHeight(108);
+            b->setMinimumHeight(inlineTransfer&&compact?92:108);
             b->setProperty("touchSettingsAction",true);
-            auto policy=b->sizePolicy();policy.setRetainSizeWhenHidden(true);b->setSizePolicy(policy);
+            if(inlineTransfer){
+                const bool primary=b==confirm;
+                b->setStyleSheet(QString(
+                    "QPushButton{font-size:%1px;font-weight:650;border-radius:24px;background:%2;color:%3;border:2px solid %4;}"
+                    "QPushButton:pressed{background:%5;}"
+                    "QPushButton:focus{border-color:%6;}"
+                    "QPushButton:disabled{background:%7;color:%8;}")
+                    .arg(compact?31:34)
+                    .arg(primary?(light?"#0865c4":"#0868cf"):(light?"#edf2f7":"#303a47"),
+                         primary?"#ffffff":(light?"#18212b":"#f2f4f6"),primary?"transparent":(light?"#c9d6e6":"#435161"),
+                         primary?"#0556ad":(light?"#dce7f2":"#3a4859"),light?"#074f9e":"#82c2ff",
+                         light?"#e4eaf1":"#2c3642",light?"#617086":"#95a5b7"));
+            }
+            auto policy=b->sizePolicy();policy.setRetainSizeWhenHidden(!inlineTransfer);b->setSizePolicy(policy);
             buttons->addWidget(b,1);
         }
-        if(pinButtons)pinActions(buttons);
-        else body->addLayout(buttons);
+        if(inlineTransfer){buttons->setSpacing(compact?14:20);body->addSpacing(5);}
+        body->addLayout(buttons);
         connect(cancel,&QPushButton::clicked,this,[this]{
             if(busy&&stopTransfer){cancel->setEnabled(false);stopTransfer();}
             else reject();
@@ -582,6 +606,17 @@ public:
             if(!holdConfirm)submitted(this);
         });
         setAttribute(Qt::WA_DeleteOnClose);
+    }
+    QSize sizeHint() const override {
+        QSize hint=CardDialog::sizeHint();
+        if(!inlineTransfer)return hint;
+        const int cap=parentWidget()?qMax(280,parentWidget()->height()-44):1036;
+        const int height=body->heightForWidth(hint.width());
+        if(height>0)hint.setHeight(qMin(height,cap));
+        return hint;
+    }
+    void setTransferDestination(const QString &path){
+        if(transferDestination)transferDestination->setText("目的地："+DisplayPaths::text(path));
     }
     void setConfirmEnabled(bool enabled){confirm->setEnabled(enabled);}
     void hold(){held=true;cancel->hide();mark->setState(StatusMark::Success);}
@@ -601,9 +636,11 @@ public:
         message->setText(DisplayPaths::text(text));
         cancel->hide();confirm->hide();detail->hide();toggleDetail->hide();
         mark->setState(StatusMark::Loading);
+        if(inlineTransfer)resize(sizeHint());
     }
     void allowTransferCancel(std::function<void()> stop){
         stopTransfer=std::move(stop);cancel->setText("取消发送");cancel->show();
+        if(inlineTransfer)resize(sizeHint());
     }
     void transfer(qint64 sent,qint64 total,qint64 rate){
         if(!busy||complete||sent<0||total<sent||rate<0)return;
@@ -635,7 +672,7 @@ public:
         confirm->setProperty("dialogPrimary",true);
         confirm->style()->unpolish(confirm);confirm->style()->polish(confirm);
         confirm->show();
-        adjustSize();
+        if(inlineTransfer)resize(sizeHint());else adjustSize();
     }
     void reject()override{if(!busy&&!held)QDialog::reject();}
 protected:
@@ -653,5 +690,6 @@ private:
     QElapsedTimer loadingClock;
     bool busy=false,complete=false,held=false;
     const bool inlineTransfer;
+    QLabel *transferDestination=nullptr;
 };
 }

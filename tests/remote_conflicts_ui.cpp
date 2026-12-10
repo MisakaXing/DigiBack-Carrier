@@ -24,7 +24,7 @@ print(json.dumps(out))
         helper.close();
         qputenv("PHASEONE_SHARE_HELPER",helper.fileName().toUtf8());
         qputenv("FIXTURE_REPLACE",replace?"1":"0");
-        AlbumShare share(&owner);QString shown;int phase=0;bool sawChecking=false;
+        AlbumShare share(&owner);QString shown;int phase=0;bool sawChecking[2]={false,false};
         QJsonObject data{{"selected",QJsonArray{QJsonObject{{"jpeg","/fixture/a.jpg"}}}},{"medium","internal"}};
         QTimer poll;QObject::connect(&poll,&QTimer::timeout,&owner,[&]{
             auto *d=QApplication::activeModalWidget();if(!d||d->property("sheetLeaving").toBool())return;
@@ -32,13 +32,19 @@ print(json.dumps(out))
             auto button=[&](const char *id){return d->findChild<QPushButton*>(id);};
             if((phase==0||phase==2)&&page=="folders"){
                 auto *store=button("remoteChooseFolder");if(!store)return;
-                if(!store->isEnabled()){
-                    for(const auto *l:d->findChildren<QLabel*>())if(l->text()=="正在检查同名文件…")sawChecking=true;
-                    return;
-                }
+                if(phase==2&&!store->isEnabled())return; // Nested conflict sheet still closing.
+                for(const auto *l:d->findChildren<QLabel*>())
+                    check(l->text()!="正在检查同名文件…","browsing must not check conflicts before Save");
+                if(!store->isEnabled())return;
                 ++phase;
                 QTimer::singleShot(0,store,[store]{store->click();});
+            }else if((phase==1||phase==3)&&page=="folders"){
+                if(auto *store=button("remoteChooseFolder");store&&!store->isEnabled()){
+                    for(const auto *l:d->findChildren<QLabel*>())
+                        if(l->text()=="正在检查同名文件…")sawChecking[(phase-1)/2]=true;
+                }
             }else if((phase==1||phase==3)&&page=="conflicts"){
+                check(sawChecking[(phase-1)/2],"only a Save click starts a visible check");
                 auto *no=button("remoteConflictCancel"),*overwrite=button("remoteConflictReplace"),*copy=button("remoteConflictCopy");
                 check(no&&overwrite&&copy&&overwrite->isEnabled()==replace,"replacement availability");
                 for(auto *b:{no,overwrite,copy}){
@@ -50,7 +56,7 @@ print(json.dumps(out))
         });
         poll.start(20);QTimer::singleShot(10000,&owner,[&]{qCritical("stuck at %d",phase);std::exit(3);});
         check(share.pickRemoteFolder({{"id","nas"},{"name","NAS"},{"directory","/"},{"protocol","webdav"}},data,shown),"selected result");
-        check(sawChecking&&phase==4&&data["conflict_policy"]==QString(replace?"replace":"copy"),"preflight before save; cancel returned to picker");
+        check(sawChecking[0]&&sawChecking[1]&&phase==4&&data["conflict_policy"]==QString(replace?"replace":"copy"),"save rechecks after cancel and preserves final policy");
         check(data["approved_conflicts"].toArray().first().toObject()["name"]==QString("a.jpg"),"approved exact conflict");
     }
 };

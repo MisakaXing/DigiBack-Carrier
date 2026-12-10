@@ -7,7 +7,8 @@ struct RemoteFolderUiFixture {
         QWidget owner;owner.resize(compact?1280:1920,compact?720:1080);owner.setProperty("lightTheme",light);owner.show();
         QTemporaryDir tmp;check(tmp.isValid(),"scratch");
         QFile helper(tmp.filePath("fixture.py"));check(helper.open(QIODevice::WriteOnly),"helper");
-        helper.write(R"PY(import json,sys
+        helper.write(R"PY(import json,sys,time
+from pathlib import Path
 r=json.load(sys.stdin); f=r.get("folder",""); cmd=sys.argv[1]
 if cmd=="remote-mkdir":
     assert f=="Shoot" and r["name"]=="Day 2"
@@ -15,11 +16,18 @@ if cmd=="remote-mkdir":
 elif cmd=="remote-browse":
     out={"folder":f,"namespace_root":not f,
          "folders":[{"name":s,"path":s} for s in ["Shoot"]+["Share %d"%i for i in range(40)]] if not f else []}
+elif cmd=="remote-conflicts":
+    assert f=="Shoot/Day 2" and r["selected"]
+    marker=Path(__file__).with_name("conflict-calls")
+    n=int(marker.read_text())+1 if marker.exists() else 1
+    marker.write_text(str(n))
+    time.sleep(0.12)
+    out={"error":"检查失败，可重试"} if n==1 else {"conflicts":[{"name":"same.jpg","token":"version"}],"can_replace":True}
 else: raise ValueError(cmd)
 print(json.dumps(out))
 )PY");
         helper.close();qputenv("PHASEONE_SHARE_HELPER",helper.fileName().toUtf8());
-        AlbumShare share(&owner);QJsonObject data;QString shown;int phase=0;
+        AlbumShare share(&owner);QJsonObject data{{"selected",QJsonArray{QJsonObject{{"jpeg","/fixture/same.jpg"}}}}};QString shown;int phase=0;
         QTimer poll;QObject::connect(&poll,&QTimer::timeout,&owner,[&]{
             auto *d=QApplication::activeModalWidget();if(!d||d->property("sheetLeaving").toBool())return;
             const auto page=d->property("remotePage").toString();
@@ -87,12 +95,24 @@ print(json.dumps(out))
             }else if(phase==3&&page=="folders"){
                 auto *path=d->findChild<QLabel*>("remotePath");
                 if(!path->text().contains("Shoot/Day 2")||!button("remoteChooseFolder")->isEnabled())return;
-                ++phase;button("remoteChooseFolder")->click();
+                check(!QFile::exists(tmp.filePath("conflict-calls")),"browsing must not trigger a same-name check");
+                auto *save=button("remoteChooseFolder");
+                ++phase;save->click();check(!save->isEnabled(),"pending check disables repeated clicks");save->click();
+            }else if((phase==4||phase==6)&&page=="folders"){
+                auto *save=button("remoteChooseFolder");if(!save->isEnabled())return;
+                QFile marker(tmp.filePath("conflict-calls"));check(marker.open(QIODevice::ReadOnly),"check marker");
+                check(marker.readAll()==(phase==4?"1":"2"),"only one check per click");
+                ++phase;save->click();
+            }else if((phase==5||phase==7)&&page=="conflicts"){
+                auto *names=d->findChild<QListWidget*>("remoteConflictNames");
+                check(names&&names->count()==1&&names->item(0)->text()=="same.jpg","prompt shows conflict only after check");
+                if(phase==5){++phase;button("remoteConflictCancel")->click();}
+                else{++phase;button("remoteConflictCopy")->click();}
             }
         });
         poll.start(30);QTimer::singleShot(12000,&owner,[&]{qCritical("stuck at %d",phase);std::exit(3);});
         check(share.pickRemoteFolder({{"id","nas"},{"name","NAS"},{"directory","/"},{"protocol","smb"}},data,shown),"selected result");
-        check(phase==4&&data["folder"]=="Shoot/Day 2","new folder kept selected");return 0;
+        check(phase==8&&data["folder"]=="Shoot/Day 2"&&data["conflict_policy"]=="copy"&&data["approved_conflicts"].toArray().size()==1,"new folder kept selected");return 0;
     }
 };
 int main(int argc,char **argv){QApplication app(argc,argv);return RemoteFolderUiFixture::run(app.arguments().contains("light"),app.arguments().contains("compact"));}
