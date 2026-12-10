@@ -117,7 +117,7 @@ class Fixture {
 public:
     FirewireBridge::Report bridge;
     ApplianceSettings settings{&window,&window,prefs,[this]{return bridge;}};
-    Fixture(){
+    explicit Fixture(QSize size=QSize(1080,950)){
         check(dir.isValid(),"create local wireless fixture");
         qputenv("PHASEONE_SETTINGS_HELPER",dir.filePath("settings.py").toUtf8());
         qputenv("PHASEONE_SHARE_HELPER",dir.filePath("share.py").toUtf8());
@@ -181,7 +181,7 @@ print(json.dumps({"interface":state.get("interface", "wlan0"), "wifi_enabled":st
 )PY");
         put("hold",{});
         state("station");
-        window.resize(1080,950);
+        window.resize(size);
         auto *layout=new QVBoxLayout(&window);
         for(auto *section:settings.wirelessSections())layout->addWidget(section);
         window.show();
@@ -515,10 +515,11 @@ void hotspotRecoveryTest(){
 }
 
 void capacityAndHierarchyTest(){
-    Fixture f;
     const bool compact=qEnvironmentVariableIsSet("PHASEONE_TEST_COMPACT");
     const bool light=qEnvironmentVariableIsSet("PHASEONE_TEST_LIGHT");
-    f.setAppearance(light,compact?QSize(1280,720):QSize(1920,1080));
+    const auto size=compact?QSize(1280,720):QSize(1920,1080);
+    Fixture f(size);
+    f.setAppearance(light,size);
     f.state("station",{{"connected","Studio"}});
     f.refresh("Studio");
     auto *wireless=f.named<QLabel>("activeWifiName");
@@ -528,6 +529,19 @@ void capacityAndHierarchyTest(){
     const auto y=[&](QWidget *w){return w->mapTo(&f.fixtureWindow(),QPoint()).y();};
     check(y(wireless)<y(scan)&&y(scan)<y(known),"order the station summary, nearby list and known network action");
     check(scan->height()>=72&&known->height()>=72,"minimum scan and known-network target size");
+    QWidget *station=nullptr,*hotspot=nullptr;
+    for(auto *card:f.fixtureWindow().findChildren<QFrame*>()){
+        const auto role=card->property("wirelessRoleCard").toString();
+        if(role=="station")station=card;
+        if(role=="hotspot")hotspot=card;
+    }
+    check(station&&hotspot&&station->isVisible()&&hotspot->isVisible(),"both wireless role tiles are visible");
+    check(station->size()==hotspot->size()&&station->x()==hotspot->x(),"Wi-Fi and hotspot role cards have identical geometry");
+    check(station->height()==(compact?112:134),"both role cards were laid out using the intended screen breakpoint");
+    check(y(station)<y(hotspot)&&y(hotspot)<y(scan),"same-weight mode cards precede scan");
+    auto *stationTitle=station->findChild<QLabel*>("cardHeading");
+    auto *hotspotTitle=hotspot->findChild<QLabel*>("cardHeading");
+    check(stationTitle&&hotspotTitle&&stationTitle->font()==hotspotTitle->font(),"role card titles have the same visual weight");
     auto *old=f.fixtureWindow().layout()->itemAt(0)->widget();
     old->hide();
     auto *layout=static_cast<QVBoxLayout*>(f.fixtureWindow().layout());
@@ -547,13 +561,12 @@ void capacityAndHierarchyTest(){
     check(sd->findChild<QLabel*>("storageCapacityPrimary")->text()=="未挂载"&&!sd->findChild<QProgressBar*>()->isEnabled(),"unmounted card retains explicit availability");
     auto *manage=f.button<QPushButton>("管理远程存储");
     manage->click();check(remote,"remote management route retained");
-    auto *maintenance=f.button<QPushButton>("格式化存储");
+    auto *maintenance=f.button<QPushButton>("格式化机内照片");
     check(y(in)<y(manage)&&y(manage)<y(maintenance),"capacity cards precede remote management and maintenance");
-    maintenance->click();
     check(f.button<QPushButton>("格式化 SD 卡")->isEnabled(),"idle present unmounted SD retains its format availability");
-    check(f.button<QPushButton>("格式化机内照片卷")->isEnabled(),"idle mounted internal volume retains its format availability");
+    check(f.button<QPushButton>("格式化机内照片")->isEnabled(),"idle mounted internal volume retains its format availability");
     f.settings.storageStatus({{"internal",good},{"sd",QJsonObject{{"present",false},{"ready",false}}}},false,false);
-    check(!f.button<QPushButton>("格式化 SD 卡")->isEnabled()&&!f.button<QPushButton>("格式化机内照片卷")->isEnabled(),"both format tasks keep original busy and presence gates");
+    check(!f.button<QPushButton>("格式化 SD 卡")->isEnabled()&&!f.button<QPushButton>("格式化机内照片")->isEnabled(),"both format tasks keep original busy and presence gates");
 }
 void keyboardTest(){
     Fixture f;const bool compact=qEnvironmentVariableIsSet("PHASEONE_TEST_COMPACT");

@@ -21,6 +21,8 @@ class SettingsScroll final : public QScrollArea {
     QVariantAnimation glide;
     bool interruptedScroll=false;
     bool startedAtBottom=false;
+    bool passiveTrailingEdge=false;
+    bool edgeGesture=false;
     QWidget *scrollIndicator=nullptr;
     QTimer indicatorTimeout;
     QMetaObject::Connection indicatorWatch;
@@ -310,7 +312,11 @@ protected:
             previousMove=0;
             speed=0;
             elapsed.start();
-            control=controlAt(start);
+            // The indicator is visual only, including when composited as a GPU
+            // quad. An edge touch starts a normal drag, never a row/slider tap.
+            edgeGesture=passiveTrailingEdge&&verticalScrollBar()->maximum()>0&&
+                start.x()>=viewport()->width()-12;
+            control=edgeGesture?nullptr:controlAt(start);
             if(auto *button=qobject_cast<QAbstractButton*>(control.data()))
                 if(button->isEnabled()&&!interruptedScroll)button->setDown(true);
         }else if(type==QEvent::TouchCancel||points.size()>1){
@@ -323,7 +329,7 @@ protected:
                 if(slider&&slider->isEnabled()&&qAbs(delta.x())>qAbs(delta.y())){
                     gesture=Gesture::Slider;
                     slider->setSliderDown(true);
-                }else if(returnPage&&startedAtBottom&&-delta.y()>qAbs(delta.x())*1.3){
+                }else if(!edgeGesture&&returnPage&&startedAtBottom&&-delta.y()>qAbs(delta.x())*1.3){
                     gesture=Gesture::ReturnPage;
                     returnPage(QEvent::TouchBegin,startGlobal);
                 }else{
@@ -415,7 +421,8 @@ public:
         stopCoast();
         verticalScrollBar()->setValue(0);
     }
-    void enableScrollPosition(){
+    void enableScrollPosition(bool passiveEdge=false){
+        passiveTrailingEdge=passiveEdge;
         if(scrollIndicator)return;
         scrollIndicator=new QWidget(viewport());
         scrollIndicator->setAttribute(Qt::WA_TransparentForMouseEvents);

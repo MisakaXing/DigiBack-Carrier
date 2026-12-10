@@ -29,6 +29,8 @@ class ApplianceSettings : public QObject {
     public:
         explicit TouchList(bool wireless=false):wirelessNative(wireless){
             setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+            // These embedded touch lists never expose a native draggable track.
+            setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
             viewport()->setAttribute(Qt::WA_AcceptTouchEvents);
         }
     protected:
@@ -56,7 +58,8 @@ class ApplianceSettings : public QObject {
                 if(!inputClock.isValid())inputClock.start();
                 tracking=true;
                 start=last=local();
-                pressed=indexAt(start.toPoint());
+                const bool edge=verticalScrollBar()->maximum()>0&&start.x()>=viewport()->width()-12;
+                pressed=edge?QPersistentModelIndex{}:QPersistentModelIndex(indexAt(start.toPoint()));
                 moved=scroller->state()!=QScroller::Inactive;
                 // Start the new touch with a new scroll baseline. Letting
                 // QScroller infer flick braking can keep the last gesture's
@@ -809,6 +812,8 @@ class ApplianceSettings : public QObject {
         if(station&&portalState=="portal")wifiState->setText(current+"  ·  需要网页认证");
         if(station&&portalState=="limited")wifiState->setText(current+"  ·  互联网尚未连通");
         if(!wirelessProgress.isEmpty())wifiState->setText(wirelessProgress);
+        wifiState->setToolTip(wifiState->text());
+        hotspotSummary->setToolTip(hotspotSummary->text());
         const auto address=wireless["hotspot_address"].toString();
         webIp->setText(address.isEmpty()?"正在获取地址…":QString("http://%1/").arg(address));
         webUrl->setText(wireless["portal_url"].toString("http://db.link/"));
@@ -874,7 +879,7 @@ class ApplianceSettings : public QObject {
     QJsonObject networkForm(bool accessPoint,QString name={},QString bssid={}) {
         TouchSettings::CardDialog dialog(owner,accessPoint?"个人热点":"连接 Wi-Fi",1200,false);
         auto *scroll=new SettingsScroll;
-        scroll->enableScrollPosition();
+        scroll->enableScrollPosition(true);
         auto *form=new QWidget;
         auto *layout=new QVBoxLayout(form);
         scroll->setWidget(form);
@@ -1041,8 +1046,21 @@ private:
         }
         return rows;
     }
+    QWidget *aboutFlatGroup(const QString &title,const QList<QWidget*> &rows) {
+        // Ordinary child widgets: inherit the live settings theme and paint
+        // onto its backing store without a custom card or surface.
+        auto *group=new QWidget;
+        auto *layout=new QVBoxLayout(group);
+        layout->setContentsMargins(0,0,0,0);
+        layout->setSpacing(0);
+        auto *heading=new QLabel(title,group);
+        heading->setObjectName("settingsSection");
+        layout->addWidget(heading);
+        for(auto *row:rows)layout->addWidget(row);
+        return group;
+    }
     QWidget *aboutGroup(const QString &title,std::initializer_list<std::pair<const char*,const char*>> fields) {
-        return TouchSettings::section(title,aboutRows(fields));
+        return aboutFlatGroup(title,aboutRows(fields));
     }
     void setAbout(const QString &key,const QString &text) {
         if(auto *value=aboutValues.value(key))
@@ -1095,64 +1113,28 @@ private:
     }
     QWidget *aboutPage() {
         auto *page=new QWidget;
+        page->setObjectName("aboutFlatPage");
         auto *groups=new QVBoxLayout(page);
         groups->setContentsMargins(0,0,0,0);
-        groups->setSpacing(20);
-        const bool compact=owner->width()<=1400;
-        auto *hero=new QFrame(page);
-        hero->setObjectName("aboutHero");
-        hero->setStyleSheet(QStringLiteral("QFrame#aboutHero{background:%1;border:1px solid %2;border-radius:24px;}")
-            .arg(TouchSettings::lightTheme(owner)?"#e5effc":"#20364d",
-                 TouchSettings::lightTheme(owner)?"#c3d6eb":"#3a5876"));
-        auto *heroLine=new QHBoxLayout(hero);
-        heroLine->setContentsMargins(24,14,24,14);
-        auto *title=new QLabel("DigiBack Carrier",hero);
-        auto titleFont=title->font();titleFont.setPixelSize(compact?30:42);titleFont.setBold(true);title->setFont(titleFont);
-        auto *identityColumn=new QVBoxLayout;
-        identityColumn->addWidget(title);
-        auto *modelRow=aboutRows({{"model","设备型号"}}).first();
-        identityColumn->addWidget(modelRow);
-        heroLine->addLayout(identityColumn,2);
-        heroLine->addWidget(aboutRows({{"app","应用版本"}}).first(),1);
-        groups->addWidget(hero);
-        auto *summary=new QHBoxLayout;
-        summary->setSpacing(16);
-        summary->addWidget(aboutGroup("设备与系统",{{"cpu","处理器"},{"usable","可用照片空间"},{"wireless_status","无线模块"}}),1);
-        summary->addWidget(aboutGroup("火线桥",{{"firewire_model","火线桥"},{"firewire_revision","芯片版本"},
-            {"firewire_link","连接链路"},{"firewire_status","状态"}}),1);
-        groups->addLayout(summary);
-        auto *toggle=new TouchAction("详细硬件与系统信息    查看详情 ›");
-        toggle->setObjectName("aboutDetailsToggle");
-        TouchSettings::sizeAction(toggle,compact?66:90);
-        groups->addWidget(toggle);
-        auto *detail=new QWidget(page);
-        detail->setObjectName("aboutDetails");
-        auto *details=new QVBoxLayout(detail);
-        details->setContentsMargins(0,0,0,0);
-        details->setSpacing(20);
-        details->addWidget(aboutGroup("设备",{{"serial","序列号"},{"memory","内存"}}));
-        details->addWidget(aboutGroup("系统与存储",{{"os","系统版本"},{"kernel","内核版本"},
-            {"emmc_model","eMMC 型号"},{"emmc_life","eMMC 可用寿命"},{"disk","内置容量"}}));
+        groups->setSpacing(16);
+        groups->addWidget(aboutGroup("DigiBack Carrier",{{"model","设备型号"},{"app","应用版本"}}));
+        groups->addWidget(aboutGroup("设备",{{"serial","序列号"},{"cpu","处理器"},{"memory","内存"}}));
+        groups->addWidget(aboutGroup("系统与存储",{{"os","系统版本"},{"kernel","内核版本"},
+            {"emmc_model","eMMC 型号"},{"emmc_life","eMMC 可用寿命"},{"disk","内置容量"},{"usable","可用照片空间"}}));
         auto *networkDetails=new QWidget;
         auto *networkRows=new QVBoxLayout(networkDetails);
         networkRows->setContentsMargins(0,0,0,0);networkRows->setSpacing(0);
         for(auto *row:aboutRows({{"wifi_ssid","当前 Wi-Fi"},{"ipv4","IPv4 地址"},{"gateway4","IPv4 网关"},
                                 {"ipv6","IPv6 地址"},{"gateway6","IPv6 网关"},{"dns","DNS 服务器"}}))
             networkRows->addWidget(row);
-        auto wifiRows=aboutRows({{"wireless_model","模块型号"},{"mac","Wi-Fi MAC 地址"},{"usb","USB ID"}});
+        auto wifiRows=aboutRows({{"wireless_status","模块状态"},{"wireless_model","模块型号"},{"mac","Wi-Fi MAC 地址"},{"usb","USB ID"}});
         wifiRows<<networkDetails;
-        details->addWidget(TouchSettings::section("无线模块",wifiRows));
-        details->addWidget(aboutGroup("数码后背",{{"back","型号"},{"back_serial","后背序列号"},{"exposures","累计拍摄"}}));
-        details->addWidget(aboutGroup("后背固件",{{"firmware","主固件 · Main"},{"boot","启动固件 · Boot"},
+        groups->addWidget(aboutFlatGroup("无线模块",wifiRows));
+        groups->addWidget(aboutGroup("火线控制器",{{"firewire_model","火线桥"},{"firewire_revision","芯片版本"},
+            {"firewire_link","连接链路"},{"firewire_status","状态"}}));
+        groups->addWidget(aboutGroup("数码后背",{{"back","型号"},{"back_serial","后背序列号"},{"exposures","累计拍摄"}}));
+        groups->addWidget(aboutGroup("后背固件",{{"firmware","主固件 · Main"},{"boot","启动固件 · Boot"},
             {"fpga","FPGA"},{"cpld","CPLD"},{"pavr","PAVR"},{"uavr","UAVR / UIFC"},{"tgen","TGEN"}}));
-        groups->addWidget(detail);
-        detail->hide();
-        connect(toggle,&QPushButton::clicked,page,[detail,toggle]{
-            const bool show=detail->isHidden();
-            detail->setVisible(show);
-            toggle->setText(show?"详细硬件与系统信息    收起详情":"详细硬件与系统信息    查看详情 ›");
-            SettingsScroll::notifyContentChange(detail->parentWidget());
-        });
         refreshIdentity();
         backStatus({},false);
         auto *timer=new QTimer(page);
@@ -1381,35 +1363,50 @@ public:
         connect(knownWifiList,&QListWidget::itemClicked,this,[this](QListWidgetItem *item){
             selectWifi(item->data(Qt::UserRole).toJsonObject(),true);
         });
-        auto *hotspotEntry=new QPushButton("个人热点");
+        auto *hotspotEntry=new QPushButton;
+        hotspotEntry->setAccessibleName("个人热点");
         hotspotEntry->setObjectName("wirelessLink");
-        hotspotEntry->setMinimumHeight(96);
-        auto *trailing=new QHBoxLayout(hotspotEntry);
-        trailing->setContentsMargins(232,0,25,0);
-        trailing->addStretch();trailing->addWidget(hotspotSummary);
-        auto *chevron=details("›");trailing->addWidget(chevron);
-        for(auto *label:{hotspotSummary,chevron})label->setAttribute(Qt::WA_TransparentForMouseEvents);
         wifiState->setObjectName("activeWifiName");
         const bool compact=owner->height()<850;
-        auto *currentNetwork=new QFrame;
-        currentNetwork->setObjectName("settingsGroup");
+        const int roleTileHeight=compact?112:134;
+        const auto roleCard=[roleTileHeight](const QString &role){
+            auto *card=new QFrame;
+            card->setObjectName("settingsGroup");
+            card->setProperty("wirelessRoleCard",role);
+            card->setFixedHeight(roleTileHeight);
+            return card;
+        };
+        const auto roleLayout=[compact](QWidget *surface,QVBoxLayout *&textColumn){
+            auto *layout=new QHBoxLayout(surface);
+            layout->setContentsMargins(24,compact?5:10,24,compact?5:10);
+            layout->setSpacing(16);
+            textColumn=new QVBoxLayout;
+            textColumn->setContentsMargins(0,0,0,0);
+            textColumn->setSpacing(2);
+            layout->addLayout(textColumn,1);
+            return layout;
+        };
+        const auto roleText=[compact](QVBoxLayout *column,const QString &title,QLabel *status){
+            auto *heading=new QLabel(title);
+            heading->setObjectName("cardHeading");
+            heading->setStyleSheet(QString("font-size:%1px;font-weight:600;padding:0;").arg(compact?24:30));
+            status->setStyleSheet(QString("font-size:%1px;font-weight:400;padding:0;").arg(compact?21:25));
+            status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            status->setWordWrap(false);
+            for(auto *label:{heading,status})label->setAttribute(Qt::WA_TransparentForMouseEvents);
+            column->addStretch();
+            column->addWidget(heading);
+            column->addWidget(status);
+            column->addStretch();
+        };
+        auto *currentNetwork=roleCard("station");
         auto *heroLayout=new QVBoxLayout(currentNetwork);
         heroLayout->setContentsMargins(0,0,0,0);
         auto *switchRow=new SwitchTapRow(radioSwitch);
         heroLayout->addWidget(switchRow);
-        auto *currentLayout=new QHBoxLayout(switchRow);
-        currentLayout->setContentsMargins(24,compact?8:12,24,compact?8:12);
-        currentLayout->setSpacing(16);
-        auto *description=new QVBoxLayout;
-        description->setContentsMargins(0,0,0,0);description->setSpacing(2);
-        auto *wifiTitle=new QLabel("无线局域网");
-        wifiTitle->setObjectName("cardHeading");
-        wifiTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
-        wifiState->setAttribute(Qt::WA_TransparentForMouseEvents);
-        wifiState->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-        wifiState->setWordWrap(true);
-        description->addWidget(wifiTitle);description->addWidget(wifiState);
-        currentLayout->addLayout(description,1);
+        QVBoxLayout *stationText=nullptr;
+        auto *currentLayout=roleLayout(switchRow,stationText);
+        roleText(stationText,"无线局域网",wifiState);
         wifiSignal=new QLabel;
         wifiSignal->setObjectName("activeWifiSignal");
         wifiSignal->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -1463,11 +1460,19 @@ public:
         wirelessIndex=new QWidget;
         auto *indexLayout=new QVBoxLayout(wirelessIndex);
         indexLayout->setContentsMargins(0,0,0,0);indexLayout->setSpacing(compact?10:18);
-        hotspotEntry->setMinimumHeight(compact?72:96);
-        auto *hotspotCard=new QFrame;hotspotCard->setObjectName("settingsGroup");
+        auto *hotspotCard=roleCard("hotspot");
         auto *hotspotCardLayout=new QVBoxLayout(hotspotCard);
         hotspotCardLayout->setContentsMargins(0,0,0,0);
         hotspotCardLayout->addWidget(hotspotEntry);
+        QVBoxLayout *hotspotText=nullptr;
+        auto *hotspotLayout=roleLayout(hotspotEntry,hotspotText);
+        roleText(hotspotText,"个人热点",hotspotSummary);
+        auto *disclosure=details("›");
+        disclosure->setStyleSheet("font-size:36px;padding:0;");
+        disclosure->setAlignment(Qt::AlignCenter);
+        disclosure->setFixedWidth(radioSwitch->width());
+        disclosure->setAttribute(Qt::WA_TransparentForMouseEvents);
+        hotspotLayout->addWidget(disclosure,0,Qt::AlignVCenter);
         for(auto *item:QList<QWidget*>{currentNetwork,portalButton,hotspotCard,networksGroup})
             if(item)indexLayout->addWidget(item);
         networksGroup->hide();
@@ -1601,7 +1606,7 @@ public:
         };
         addCapacity("机内照片卷",internalCapacity,"internal");
         addCapacity("SD 卡",sdCapacity,"sd");
-        internalFormat=action("格式化机内照片卷");
+        internalFormat=action("格式化机内照片");
         sdFormat=action("格式化 SD 卡");
         for(auto *button:{internalFormat,sdFormat})button->setProperty("destructive",true);
         const auto confirm=[this](const QString &key,const QString &title){
@@ -1630,20 +1635,7 @@ public:
             connect(manage,&QPushButton::clicked,manage,std::move(openRemote));
             trailing(manage,"›");result<<manage;
         }
-        auto *options=new QWidget;
-        auto *volumeLayout=new QVBoxLayout(options);
-        volumeLayout->setContentsMargins(0,0,0,0);volumeLayout->setSpacing(2);
-        volumeLayout->addWidget(internalFormat);volumeLayout->addWidget(sdFormat);
-        options->hide();
-        auto *formatPicker=action("格式化存储");
-        auto *formatHint=trailing(formatPicker,"选择卷  ›");
-        formatPicker->setAccessibleName("格式化存储 · 选择卷");
-        connect(formatPicker,&QPushButton::clicked,options,[options,formatHint]{
-            const bool show=options->isHidden();
-            options->setVisible(show);
-            formatHint->setText(show?"收起  ⌄":"选择卷  ›");
-        });
-        result<<section("设备维护",{formatPicker,options,storageFeedback});
+        result<<section("设备维护",{internalFormat,sdFormat,storageFeedback});
         return result;
     }
     QList<QWidget*> systemSections(){

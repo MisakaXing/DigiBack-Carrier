@@ -1057,7 +1057,9 @@ static void checkGpuSweep(QWidget *root,QListView *list){
     }
     check(content&&content->verticalScrollBar()->maximum()>0,"settings body scroll range");
     auto *settingsBar=content->verticalScrollBar();
-    const auto start=content->viewport()->mapTo(root,QPoint(20,content->viewport()->height()-45));
+    // Exercise the actual edge through the OS-style touch dispatcher, including
+    // the composited position marker and the existing release-inertia checks.
+    const auto start=content->viewport()->mapTo(root,QPoint(content->viewport()->width()-5,content->viewport()->height()-45));
     touch.press(0,start).commit();
     const auto settingsLayer=[&]{return content->findChild<QOpenGLWidget *>("settingsScrollGpu");};
     for(int i=1;i<=4;++i){wait(24);touch.move(0,start-QPoint(0,28*i)).commit();}
@@ -1360,6 +1362,52 @@ static int checkR61PowerUsbSound(QWidget *root,const QTemporaryDir &photos){
     qInfo()<<"R61 page 10 power, 11 USB consent, 12 sound passed";
     return 0;
 }
+
+static int checkR62AboutEdge(QWidget *root){
+    const auto button=[&](QString name)->QAbstractButton*{
+        for(auto *b:root->findChildren<QAbstractButton*>())
+            if(b->isVisible()&&(b->text()==name||b->accessibleName()==name))return b;
+        return nullptr;
+    };
+    for(auto *s:root->findChildren<QShortcut*>())
+        if(s->key()==QKeySequence("Ctrl+Down"))QMetaObject::invokeMethod(s,"activated");
+    checkEventually([&]{return root->property("currentPage")=="settings"&&button("系统");},"R62 enter Settings");
+    wait(450);button("系统")->click();
+    checkEventually([&]{return button("关于本机     ›")!=nullptr;},"R62 System exposes About");
+    button("关于本机     ›")->click();
+    auto *about=root->findChild<QWidget*>("aboutFlatPage");
+    checkEventually([&]{return about&&about->isVisible();},"R62 About displays through real settings route");
+    wait(350);
+    check(!root->findChild<QPushButton*>("aboutDetailsToggle"),"About no longer folds");
+    check(about->findChildren<QLabel*>("aboutValue").size()==35,"every original About field retained");
+    check(about->layout()->count()==7,"all About groups remain one vertical column");
+    QScrollArea *area=nullptr;
+    for(auto *w=about->parentWidget();w;w=w->parentWidget())
+        if((area=qobject_cast<QScrollArea*>(w)))break;
+    check(area&&area->verticalScrollBar()->maximum()>120,"About overflows and can exercise edge gestures");
+    auto *view=area->viewport();auto *bar=area->verticalScrollBar();
+    check(area->verticalScrollBarPolicy()==Qt::ScrollBarAlwaysOff,"native thumb is not touchable");
+    if(auto out=qEnvironmentVariable("PHASEONE_R62_CAPTURE");!out.isEmpty()){
+        auto frame=root->grab();check(frame.save(out+"/about.png"),"About capture");
+    }
+    bar->setValue(0);const QPoint edge(view->width()-5,view->height()-85);
+    const bool light=root->property("lightTheme").toBool();
+    sendTouch(view,QEvent::TouchBegin,edge);sendTouch(view,QEvent::TouchEnd,edge);
+    check(bar->value()==0&&root->property("lightTheme").toBool()==light,"edge tap cannot drag native bar or activate a control");
+    sendTouch(view,QEvent::TouchBegin,edge);
+    for(int i=1;i<=4;++i){wait(28);sendTouch(view,QEvent::TouchUpdate,edge-QPoint(0,22*i));}
+    const int last=bar->value();
+    sendTouch(view,QEvent::TouchEnd,edge-QPoint(0,88));
+    wait(62);
+    check(last>=65&&bar->value()>=last,"edge swipe scrolls, including the release settle");
+    check(root->property("currentPage")=="settings","edge swipe remains in Settings");
+    wait(400);bar->setValue(bar->maximum());
+    sendTouch(view,QEvent::TouchBegin,edge);sendTouch(view,QEvent::TouchUpdate,edge-QPoint(0,100));
+    sendTouch(view,QEvent::TouchEnd,edge-QPoint(0,100));wait(250);
+    check(root->property("currentPage")=="settings","edge swipe at bottom cannot dismiss Settings");
+    qInfo()<<"R62 single-column 35 About fields + edge tap, drag and bottom boundary passed";
+    return 0;
+}
 int main(int argc,char**argv){QApplication app(argc,argv);
  const auto snapshotPath=[](const QString &name){
      return QDir(qEnvironmentVariable("PHASEONE_TEST_SNAPSHOT_DIR","/tmp")).filePath(name);
@@ -1402,7 +1450,8 @@ TouchShellControls c{};
 const bool updateUiTest=app.arguments().contains("--update-ui");
 const bool settingsCapsulesTest=app.arguments().contains("--settings-capsules");
 const bool r61PageTest=app.arguments().contains("--r61-power-usb-sound");
-if(r61PageTest||settingsCapsulesTest||qEnvironmentVariableIntValue("PHASEONE_TEST_COLD_SIDEBAR")>0){
+const bool r62PageTest=app.arguments().contains("--r62-about-edge");
+if(r62PageTest||r61PageTest||settingsCapsulesTest||qEnvironmentVariableIntValue("PHASEONE_TEST_COLD_SIDEBAR")>0){
     prefs.setValue("lightTheme",app.arguments().contains("--light"));
     prefs.sync();
 }
@@ -1889,7 +1938,7 @@ if(thermalProtectionTest){
     setCpuTemperature(79000);
 }
 root=createTouchShell(c);root->resize(1920,1080);
-if((r61PageTest||updateUiTest||settingsCapsulesTest)&&app.arguments().contains("--compact"))root->resize(1280,720);
+if((r62PageTest||r61PageTest||updateUiTest||settingsCapsulesTest)&&app.arguments().contains("--compact"))root->resize(1280,720);
 QWidget updateNativeOwner;
 if(updateUiTest){
     // Match Viewer::setCentralWidget(shell), not a standalone themed window:
@@ -1938,6 +1987,7 @@ if(coldSidebar>0){
 }
  wait(100);check(root->cursor().shape()==Qt::BlankCursor,"cursor hidden");
  if(r61PageTest){int result=checkR61PowerUsbSound(root,photos);wait(320);delete root;return result;}
+ if(r62PageTest){int result=checkR62AboutEdge(root);wait(320);delete root;return result;}
   if(albumOnly||albumTouch||gpuSweep){
      checkAlbumShell(root,photos,albumTouch,gpuSweep);
      delete root;
@@ -1981,29 +2031,27 @@ if(settingsCapsulesTest){
             if(label->isVisible()&&label->text()==name)return label;
         return nullptr;
     };
-    auto *backAndIso=namedButton("后背与感光度");
-    auto *photosLabel=visibleLabel("照片输出");
-    check(backAndIso&&photosLabel,"Camera settings retain back controls and photo output");
-    const int gap=photosLabel->mapTo(root,QPoint()).y()-backAndIso->mapTo(root,QPoint(0,backAndIso->height())).y();
-    check(gap>0&&gap<88,"photo output follows back controls without an empty row");
+    check(!namedButton("后背与感光度")&&!visibleLabel("拍摄"),"Camera settings has no duplicated back capsule or empty shooting section");
+    check(visibleLabel("照片输出")&&visibleLabel("照片命名")&&visibleLabel("型号-序列号-累计拍摄张数"),"Camera settings retain photo output");
+    const auto wheelVisible=[&](const char *label){
+        for(auto *w:root->findChildren<QWidget*>("settingsOptionWheel"))
+            if(w->accessibleName()==QString::fromUtf8(label)&&w->isVisible())return true;
+        return false;
+    };
+    check(wheelVisible("RAW 接收后")&&wheelVisible("照片目录"),"Camera retains output and folder pickers");
     const auto prefix=QString("settings-capsules-%1-%2").arg(app.arguments().contains("--light")?"light":"dark").arg(root->width());
     check(root->grab().save(snapshotPath(prefix+".png")),"save Camera settings frame");
     auto *quick=root->findChild<QWidget*>("quickPanel");
     check(quick&&!quick->isVisible(),"no capsule opens when entering Camera settings");
-    QWidget *viewport=nullptr;
-    for(auto *parent=backAndIso->parentWidget();parent;parent=parent->parentWidget())
-        if(parent->property("settingsTouchScroll").toBool()){
-            viewport=static_cast<QScrollArea*>(parent)->viewport();
-            break;
-        }
-    check(viewport,"find actual Settings touch viewport");
-    touchTap(viewport,backAndIso->mapTo(viewport,backAndIso->rect().center()));
-    checkEventually([&]{return quick->isVisible();},"unique advanced back controls still open");
     const auto escape=[&]{QKeyEvent evt(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(root,&evt);};
     escape();
-    checkEventually([&]{return !quick->isVisible();},"capsule visibly closes before returning from settings");
-    escape();
     checkEventually([&]{return root->property("currentPage")=="home";},"return to home");
+    auto *back=namedButton("后背");
+    check(back,"home camera capsule remains available");
+    QTest::mouseClick(back,Qt::LeftButton);
+    checkEventually([&]{auto *iso=root->findChild<QWidget*>("isoWheel");return quick->isVisible()&&iso&&iso->isVisible();},"home back capsule opens ISO control");
+    escape();
+    checkEventually([&]{return !quick->isVisible();},"home back capsule dismisses");
     auto *work=namedButton("待拍摄");
     check(work,"home work capsule remains available");
     QTest::mouseClick(work,Qt::LeftButton);
@@ -2266,8 +2314,8 @@ if(qEnvironmentVariableIsSet("PHASEONE_R27_ROTATION_TEST")){
     check(prefs.value("reverse").toBool(),"delayed rotation helper never completed");
     check(root->property("currentPage")=="home","delayed rotation changed page");
     check(c.preview->isVisible(),"delayed rotation hid home preview");
-    settingsOpen();flip(false);button(QString::fromUtf8("相机"))->click();
-    button(QString::fromUtf8("后背与感光度"))->click();
+    settingsOpen();flip(false);button(QString::fromUtf8("照片预览"))->click();wait(220);
+    button(QString::fromUtf8("白平衡"))->click();
     checkEventually([&]{return !prefs.value("reverse").toBool();},"quick panel rotation helper completed",11000);wait(220);
     auto *quick=root->findChild<QWidget*>("quickPanel");check(quick&&quick->isVisible(),"settings quick survives rotation");
     auto *hit=root->childAt(quick->mapTo(root,quick->rect().center()));
@@ -2850,12 +2898,9 @@ check(!prefs.value("embeddedPreviewOnly",false).toBool(),"wheel changes only on 
 sendTouch(formatWheel,QEvent::TouchEnd,origin-QPoint(0,54));
 check(prefs.value("embeddedPreviewOnly").toBool()&&formatWheel->accessibleDescription()=="内嵌预览",
       "vertical touch selects the output mode");
-tapSetting(settingButton("后背与感光度"));
-checkEventually([&]{return root->findChild<QWidget*>("quickPanel")->isVisible();},"touch opens camera settings");
-auto *quickPanel=root->findChild<QWidget*>("quickPanel");
-check(noVisibleCombo(quickPanel)&&visibleWheel(quickPanel,"ISO"),"camera options use wheels");
+for(auto *button:settings->findChildren<QAbstractButton*>())
+    check(!button->isVisible()||button->text()!="后背与感光度","Camera duplicate removed");
 QKeyEvent closeQuick(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
-QApplication::sendEvent(root,&closeQuick);
 settingButton("显示与亮度")->click();
 check(visibleWheel(settings,"显示方向")&&visibleWheel(settings,"自动熄屏"),"display options use wheels");
 auto *orientation=visibleWheel(settings,"显示方向");
@@ -2956,6 +3001,19 @@ sendTouch(lightViewport,QEvent::TouchEnd,scrollStart-QPoint(0,220));
 checkEventually([&]{return displayArea->verticalScrollBar()->value()>0;},
                 "a vertical page drag scrolls when the panel overflows");
 check(root->property("currentPage")=="settings","ordinary content scroll stays in settings");
+displayArea->verticalScrollBar()->setValue(0);
+const QPoint edgeStart(lightViewport->width()-5,lightViewport->height()-40);
+const bool priorTheme=root->property("lightTheme").toBool();
+sendTouch(lightViewport,QEvent::TouchBegin,edgeStart);
+sendTouch(lightViewport,QEvent::TouchEnd,edgeStart);
+check(displayArea->verticalScrollBar()->value()==0&&root->property("lightTheme").toBool()==priorTheme,
+      "touching the trailing indicator does not jump or activate an underlying control");
+sendTouch(lightViewport,QEvent::TouchBegin,edgeStart);
+sendTouch(lightViewport,QEvent::TouchUpdate,edgeStart-QPoint(0,80));
+sendTouch(lightViewport,QEvent::TouchEnd,edgeStart-QPoint(0,80));
+check(displayArea->verticalScrollBar()->value()>0&&root->property("currentPage")=="settings"&&
+      root->property("lightTheme").toBool()==priorTheme,
+      "trailing-edge drag scrolls content without leaving settings or toggling a control");
 displayArea->verticalScrollBar()->setValue(displayArea->verticalScrollBar()->maximum());
 wait(260);
 displayArea->verticalScrollBar()->setValue(displayArea->verticalScrollBar()->maximum());
@@ -3176,8 +3234,6 @@ for(auto *card:internalCard)if(card->property("capacityCard").isValid()){
         "capacity card has a separate metric and gauge");
 }
 check(capacityCards==2,"both local capacities retain distinct status cards");
-for(auto *button:settings->findChildren<QPushButton*>())
-    if(button->accessibleName()=="格式化存储 · 选择卷"){button->click();break;}
 auto *format=settingButton("格式化 SD 卡");
 checkEventually([&]{return format->isEnabled();},"SD format enabled for present idle card");
 check(format->minimumHeight()>=108&&format->property("touchSettingsAction").toBool(),
@@ -3245,7 +3301,7 @@ answerDialog("完成");
 check(fixtureContents("storage-command")=="format-medium sd","format targets only requested medium");
 QFile failFormat(photos.path()+"/format-fail");
 check(failFormat.open(QIODevice::WriteOnly),"format failure fixture");failFormat.close();
-auto *internalFormat=settingButton("格式化机内照片卷");
+auto *internalFormat=settingButton("格式化机内照片");
 checkEventually([&]{return internalFormat->isEnabled();},"internal format available");
 internalFormat->click();holdDialog("按住格式化",2080);
 checkEventually([&]{
@@ -3271,7 +3327,6 @@ device["back_info"]=QJsonObject{{"firmware_version","1.34"},{"fpga_version","2.0
 c.devices->setItemData(c.devices->currentIndex(),device);
 settingButton("系统")->click();
 settingButton("关于本机     ›")->click();
-root->findChild<QPushButton *>("aboutDetailsToggle")->click();
 
 checkEventually([&]{return hasSettingsText("AB23CD4567")&&hasSettingsText("02:13:24:35:46:57")
     &&hasSettingsText("RTL8812CU")&&hasSettingsText("1734 张")&&hasSettingsText("2.01")

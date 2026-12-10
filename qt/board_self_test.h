@@ -294,9 +294,11 @@ class BoardSelfTest final : public TouchSettings::CardDialog {
             touchTest=new DiagnosticTouchTest(this);
             touchTest->setAttribute(Qt::WA_DeleteOnClose);
             connect(touchTest,&QDialog::finished,this,[this](int result){
+                const int sampled=touchTest?touchTest->sampledCells():0;
+                const int bridged=touchTest?touchTest->bridgedCells():0;
                 touchTest.clear();
                 if(result==QDialog::Accepted){
-                    addResult("触摸轨迹","pass","两条对角线和四条边均收到连续触点");
+                    addResult("触摸轨迹","pass",QString("两条对角线和四条边均已覆盖（直接采样 %1 格，连续轨迹补齐 %2 格）").arg(sampled).arg(bridged));
                     chargerStep();
                 }
             });

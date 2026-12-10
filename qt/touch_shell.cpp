@@ -2861,7 +2861,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         auto *sidebar=new QFrame;sidebar->setObjectName("settingsNav");
         auto *sideScroll=new SettingsScroll;
         sideScroll->setFixedWidth(292);
-        sideScroll->enableScrollPosition();
+        sideScroll->enableScrollPosition(true);
         auto *nav=new QVBoxLayout(sidebar);nav->setContentsMargins(12,12,12,12);nav->setSpacing(3);
         sideScroll->setWidget(sidebar);
         auto *group=new QButtonGroup(sidebar);auto *pages=new QStackedWidget;settingsModules=pages;
@@ -2915,7 +2915,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             });
             group->addButton(entry);nav->addWidget(entry,1);
             auto *scroll=new SettingsScroll;
-            scroll->enableScrollPosition();
+            scroll->enableScrollPosition(true);
             scroll->returnPage=[this](QEvent::Type type,const QPoint &position){pageTouch(type,position);};
             auto *content=new QWidget;auto *v=new QVBoxLayout(content);v->setContentsMargins(10,3,20,15);v->setSpacing(22);
             auto *heading=new QLabel(title);heading->setObjectName("moduleTitle");v->addWidget(heading);
@@ -2968,9 +2968,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             prefs.setValue("photoFolderLayout",folders->currentData());
         });
         auto *naming=new QLabel("型号-序列号-累计拍摄张数");
-        addModule("相机","back","#007aff",{section("拍摄",{
-            action("后背与感光度",[this]{showQuick("相机设置",{c.devices,c.iso,c.setIso,c.refresh,c.features});})}),
-            section("照片输出",{pickerRow("RAW 接收后",format),pickerRow("照片目录",folders),row("照片命名",naming)})});
+        addModule("相机","back","#007aff",{section("照片输出",{pickerRow("RAW 接收后",format),pickerRow("照片目录",folders),row("照片命名",naming)})});
         auto *light=new QSlider(Qt::Horizontal);light->setRange(brightness->minimum(),brightness->maximum());light->setValue(brightness->value());
         light->setMinimumHeight(108);light->setObjectName("brightnessSlider");
         connect(light,&QSlider::valueChanged,brightness,&QSlider::setValue);
