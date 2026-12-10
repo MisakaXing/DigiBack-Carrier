@@ -54,6 +54,21 @@ print(json.dumps(out))
                 tap(first);
 #endif
                 check(button("remoteOpenFolder")->isEnabled()&&list->currentRow()==0,"single tap selects without opening");
+                const auto v=list->viewport();
+                const QColor base(light?"#f9fbfe":"#22272f");
+                const QColor selected(light?"#e7f1ff":"#203954");
+                auto visible=[&]{return v->grab().toImage();};
+                const QPoint roundedCorner(5,list->visualItemRect(list->item(0)).top()+2);
+                const QPoint blankRowPoint(v->width()-35,first.y());
+                auto pixels=visible();
+                check(pixels.pixelColor(roundedCorner)==base&&pixels.pixelColor(blankRowPoint)==selected,
+                      "selection is rounded and uses the accent surface without an outer rectangle");
+                auto *position=list->verticalScrollBar();
+                position->setValue(position->maximum());
+                pixels=visible();
+                check(pixels.pixelColor(blankRowPoint)==base&&!list->findChild<QWidget*>("settingsListGpu"),
+                      "scrolled viewport repaints stale selected pixels without an overlay");
+                position->setValue(0);
                 tap(second);
                 check(!button("remoteNewFolder")->isEnabled()&&list->currentRow()==1,"rapid tap on another row cannot open");
                 tap(first);++phase;

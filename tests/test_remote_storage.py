@@ -157,8 +157,41 @@ class Web(BaseHTTPRequestHandler):
             return self.answer(412)
         self.server.files[self.path]=data
         self.answer(201)
+    def do_OPTIONS(self):
+        self.send_response(200)
+        self.send_header("Content-Length","0")
+        if getattr(self.server,"class2",False):self.send_header("DAV","1, 2")
+        self.end_headers()
+    def tag(self,path):
+        return '"'+str(self.server.files[path].hex())+'"'
+    def do_HEAD(self):
+        if self.path not in self.server.files:return self.answer(404)
+        self.send_response(200)
+        self.send_header("ETag",self.tag(self.path))
+        self.send_header("Content-Length",str(len(self.server.files[self.path])))
+        self.end_headers()
+    def do_LOCK(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path not in self.server.files or self.headers["If-Match"]!=self.tag(self.path):
+            return self.answer(412)
+        self.server.token="<urn:uuid:73dcf07a-99d8-40d8-a9b7-2a6844b5541e>"
+        self.server.locked=self.path
+        self.send_response(200)
+        self.send_header("Lock-Token",self.server.token)
+        self.send_header("Content-Length","0")
+        self.end_headers()
+    def do_UNLOCK(self):
+        if self.path!=self.server.locked or self.headers["Lock-Token"]!=self.server.token:return self.answer(409)
+        self.server.locked=None
+        return self.answer(204)
     def do_MOVE(self):
         dest=urlsplit(self.headers["Destination"]).path
+        if self.headers["Overwrite"]=="T":
+            if getattr(self.server,"mutate_before_move",False):self.server.files[dest]=b"other writer"
+            if dest!=self.server.locked or self.headers["If"]!=f'<{self.headers["Destination"]}> ({self.server.token} [{self.tag(dest)}])':
+                return self.answer(412)
+            self.server.files[dest]=self.server.files.pop(self.path)
+            return self.answer(204)
         if self.headers["Overwrite"]!="F" or dest in self.server.files:
             return self.answer(412)
         self.server.files[dest]=self.server.files.pop(self.path)
@@ -198,6 +231,41 @@ class DavLoopback(unittest.TestCase):
             self.assertIn("/incoming/album%20A/Shoot%201",self.server.files)
             with self.assertRaises(ValueError):
                 rs.mkdir(self.p,data)
+
+    def test_conflict_preflight_and_copy(self):
+        sid=self.save(self.row)
+        data={"server":sid}
+        self.server.files["/incoming/p.jpg"]=b"original"
+        with self.trust:
+            result=rs.destination_conflicts(self.p,data,["p.jpg","untouched.jpg"])
+            self.assertEqual(result["conflicts"],[{"name":"p.jpg"}])
+            self.assertFalse(result["can_replace"])
+            self.assertEqual(result["destination_mode"],"direct")
+            self.assertEqual(self.server.files,{"/incoming/p.jpg":b"original"})
+            entries=[("p.jpg",4,lambda:io.BytesIO(b"copy"))]
+            self.assertIn("error",rs.send(self.p,{**data,"conflict_policy":"replace"},entries))
+            self.assertEqual(rs.send(self.p,{**data,"conflict_policy":"copy"},entries)["files"],1)
+            self.assertEqual(self.server.files["/incoming/p.jpg"],b"original")
+            self.assertEqual(self.server.files["/incoming/p%E5%89%AF%E6%9C%AC1.jpg"],b"copy")
+
+    def test_conditional_class2_replace(self):
+        sid=self.save(self.row)
+        self.server.class2=True
+        path="/incoming/p.jpg"
+        with self.trust:
+            for attack in ("none","stale","move-race"):
+                self.server.files[path]=b"initial"
+                request={"server":sid}
+                result=rs.destination_conflicts(self.p,request,["p.jpg"])
+                self.assertTrue(result["can_replace"])
+                self.assertFalse(getattr(self.server,"locked",None))
+                request.update(conflict_policy="replace",approved_conflicts=result["conflicts"])
+                if attack=="stale":self.server.files[path]=b"updated"
+                self.server.mutate_before_move=attack=="move-race"
+                sent=rs.send(self.p,request,[("p.jpg",3,lambda:io.BytesIO(b"new"))])
+                self.assertEqual(sent["files"],int(attack=="none"),sent)
+                self.assertEqual(self.server.files,{path:{"none":b"new","stale":b"updated","move-race":b"other writer"}[attack]})
+                self.assertFalse(getattr(self.server,"locked",None))
 
     def test_live(self):
         sid=self.save(self.row)

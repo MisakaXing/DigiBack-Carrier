@@ -205,7 +205,7 @@ class FTP:
     def close(self):
         self.c.close()
 
-    def directories(self,path):
+    def directories(self,path,all_names=False):
         self.c.cwd(path)
         dirs=[]
         # ftplib.mlsd() buffers the entire listing internally; stream MLSD instead.
@@ -227,14 +227,15 @@ class FTP:
                     line=raw.rstrip(b"\r\n").decode(self.c.encoding)
                     if machine:
                         facts,sep,name=line.partition(" ")
-                        if sep and "type=dir" in facts.lower().split(";"):
+                        if sep and ("type=dir" in facts.lower().split(";") or
+                                    all_names and not any(x in facts.lower().split(";") for x in ("type=cdir","type=pdir"))):
                             dirs.append(name)
-                    elif re.match(r"^d[rwxstST-]{9}[+@.]?\s",line):
+                    elif re.match(r"^"+(r"[dl-]" if all_names else "d")+r"[rwxstST-]{9}[+@.]?\s",line):
                         fields=line.split(None,8)
                         if len(fields)==9:
-                            dirs.append(fields[8])
+                            dirs.append(fields[8].split(" -> ",1)[0] if line.startswith("l") else fields[8])
                     else:
-                        win=re.match(r"^\d{2}[-/]\d{2}[-/]\d{2,4}\s+\d{1,2}:\d{2}(?:AM|PM)?\s+<DIR>\s+(.+)$",line,re.I)
+                        win=re.match(r"^\d{2}[-/]\d{2}[-/]\d{2,4}\s+\d{1,2}:\d{2}(?:AM|PM)?\s+"+(r"(?:<DIR>|\d+)" if all_names else "<DIR>")+r"\s+(.+)$",line,re.I)
                         if win:
                             dirs.append(win.group(1))
             if isinstance(sock,ssl.SSLSocket):
@@ -295,6 +296,9 @@ class SFTP:
 
     def directories(self,path):
         return [e.filename for e in bounded(self.c.listdir_iter(path,read_aheads=1)) if e.st_mode is not None and stat.S_ISDIR(e.st_mode)]
+
+    def names(self,path):
+        return [e.filename for e in bounded(self.c.listdir_iter(path,read_aheads=1))]
 
     def mkdir(self,path):
         self.c.mkdir(path)
@@ -478,6 +482,9 @@ class SMB:
                 raise ValueError("不能枚举 SMB 共享，请检查权限或将挂载目录设为 /共享名") from error
         return [e.name for e in bounded(self.s.scandir(self.path(path),**self.opts)) if e.is_dir(follow_symlinks=False)]
 
+    def names(self,path):
+        return [e.name for e in bounded(self.s.scandir(self.path(path),**self.opts))]
+
     def mkdir(self,path):
         self.s.mkdir(self.path(path),**self.opts)
 
@@ -518,7 +525,7 @@ class DAV:
         if self.reuse:
             self.reuse.close()
 
-    def req(self,method,path,headers=None,body=None,expected=(200,),read=False):
+    def req(self,method,path,headers=None,body=None,expected=(200,),read=False,headers_only=False):
         c=self.reuse or http.client.HTTPSConnection(self.host,self.port,timeout=TIMEOUT,context=self.context)
         try:
             c.request(method,quote(path,safe="/"),body=body,headers={"Authorization":self.auth,**(headers or {})})
@@ -531,6 +538,9 @@ class DAV:
                 if res.status in (409,412):
                     raise DavStatus(res.status,"目标已存在或目录已变化，不会覆盖")
                 raise DavStatus(res.status,"WebDAV 请求未完成（HTTP %d）"%res.status)
+            if headers_only:
+                if self.reuse:c.close();self.reuse=None
+                return dict((k.lower(),v) for k,v in res.getheaders())
             if type(read) is int:
                 payload=res.read(read+1)
                 if len(payload)>read:
@@ -550,7 +560,7 @@ class DAV:
             if not self.reuse:
                 c.close()
 
-    def directories(self,path):
+    def directories(self,path,all_names=False,files_only=False):
         root=path.rstrip("/")+"/"
         payload=self.req("PROPFIND",root,{"Depth":"1","Content-Type":"application/xml"},
                   b'<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>',(207,),True)
@@ -574,10 +584,11 @@ class DAV:
                 continue
             for prop in item.findall("{DAV:}propstat"):
                 status_line=(prop.findtext("{DAV:}status") or "").split()
-                if len(status_line)>1 and status_line[1]=="200" and prop.find("{DAV:}prop/{DAV:}resourcetype/{DAV:}collection") is not None:
+                if len(status_line)>1 and status_line[1]=="200":
+                    directory=prop.find("{DAV:}prop/{DAV:}resourcetype/{DAV:}collection") is not None
                     if pathpart==root.rstrip("/"):
-                        root_ok=True
-                    elif pathpart:
+                        root_ok=directory
+                    elif pathpart and ((all_names and (not files_only or not directory)) or (directory and not files_only)):
                         found.append(posixpath.basename(pathpart))
                     break
         if not root_ok:
@@ -587,9 +598,24 @@ class DAV:
     def mkdir(self,path):
         self.req("MKCOL",path,expected=(201,))
 
-    def put(self,folder,name,stream,length):
+    def can_lock(self,path):
+        return "2" in {x.strip() for x in self.req("OPTIONS",path,headers_only=True).get("dav","").split(",")}
+
+    def etag(self,path):
+        value=self.req("HEAD",path,headers_only=True).get("etag","")
+        return value if re.fullmatch(r'"[!#-~]{1,512}"',value) else ""
+
+    def approval(self,path,etag):
+        return hashlib.sha256((self.authority+"\n"+path+"\n"+etag).encode()).hexdigest()
+
+    def put(self,folder,name,stream,length,approved=None):
         temp=posixpath.join(folder,".digiback-"+uuid.uuid4().hex+".part")
-        # Do not delete on an explicit 412: that object is owned by someone else.
+        target=posixpath.join(folder,name)
+        token=None
+        if approved is not None:
+            etag=self.etag(target)
+            if not etag or not hmac.compare_digest(self.approval(target,etag),approved):
+                raise ValueError("目标文件已变化，不会覆盖")
         try:
             self.req("PUT",temp,{"If-None-Match":"*","Content-Length":str(length)},stream,(201,))
         except Exception as error:
@@ -599,11 +625,28 @@ class DAV:
                 self.req("DELETE",temp,expected=(200,204))
             raise
         try:
-            self.req("MOVE",temp,{"Destination":"https://"+self.authority+quote(posixpath.join(folder,name),safe="/"),"Overwrite":"F"},expected=(201,))
+            destination="https://"+self.authority+quote(target,safe="/")
+            if approved is None:
+                self.req("MOVE",temp,{"Destination":destination,"Overwrite":"F"},expected=(201,))
+            else:
+                lockbody=b'<lockinfo xmlns="DAV:"><lockscope><exclusive/></lockscope><locktype><write/></locktype></lockinfo>'
+                raw_token=self.req("LOCK",target,{"If-Match":etag,"Depth":"0","Timeout":"Second-30",
+                                "Content-Type":"application/xml"},lockbody,(200,),headers_only=True).get("lock-token","")
+                if not re.fullmatch(r'<(?:opaquelocktoken:|urn:uuid:)[-A-Za-z0-9._~:]{1,512}>',raw_token):
+                    raise ValueError("服务器未返回有效排他锁，不会覆盖")
+                token=raw_token
+                if self.etag(target)!=etag:
+                    raise ValueError("目标文件已变化，不会覆盖")
+                self.req("MOVE",temp,{"Destination":destination,"Overwrite":"T",
+                         "If":f"<{destination}> ({token} [{etag}])"},expected=(204,))
         except BaseException:
             with contextlib.suppress(Exception):
                 self.req("DELETE",temp,expected=(200,204))
             raise
+        finally:
+            if token:
+                with contextlib.suppress(Exception):
+                    self.req("UNLOCK",target,{"Lock-Token":token},expected=(204,))
 
 
 @contextlib.contextmanager
@@ -682,6 +725,69 @@ def browse(profiles,data):
     return {"namespace_root":row["protocol"]=="smb" and not row.get("share") and not folder,"folder":folder,"folders":[{"name":n,"path":posixpath.join(folder,n)} for n in sorted(set(dirs),key=lambda n:(n.casefold(),n))]}
 
 
+REPLACE_UNAVAILABLE="此连接无法确认原文件未变化并安全原子替换，请选择保留副本。"
+
+
+def destination_names(client,path):
+    names=client.directories(path,all_names=True) if isinstance(client,(FTP,DAV)) else client.names(path)
+    # NFC/casefold is conservative on case-sensitive servers and protects
+    # case-insensitive filesystems from overwriting differently cased names.
+    return {name_key(n) for n in names if n not in (".","..")}
+
+
+def name_key(name):
+    import unicodedata
+    return unicodedata.normalize("NFC",name).casefold()
+
+
+def destination_conflicts(profiles,data,names):
+    row=profiles.get(data.get("server"))
+    folder=relative(data.get("folder",""))
+    if row["protocol"]=="smb" and not row.get("share") and not folder:
+        raise ValueError("请先选择 SMB 共享，服务器根目录不能保存文件")
+    with connection(row) as client:
+        path=checked_folder(client,row,folder)
+        occupied=destination_names(client,path)
+        mode="batch" if isinstance(client,FTP) else "direct"
+        conflicts=[{"name":n} for n in dict.fromkeys(leaf(x) for x in names) if name_key(n) in occupied]
+        can_replace=False
+        if 0<len(conflicts)<=32 and isinstance(client,DAV):
+            try:
+                started=time.monotonic()
+                can_replace=client.can_lock(path)
+                if can_replace:
+                    files=set(client.directories(path,all_names=True,files_only=True))
+                    for conflict in conflicts:
+                        if conflict["name"] not in files:
+                            can_replace=False
+                            break
+                        if time.monotonic()-started>3:
+                            can_replace=False
+                            break
+                        target=posixpath.join(path,conflict["name"])
+                        tag=client.etag(target)
+                        if not tag:
+                            can_replace=False
+                            break
+                        conflict["token"]=client.approval(target,tag)
+            except (OSError,ValueError,http.client.HTTPException):
+                can_replace=False
+    return {"conflicts":conflicts,"can_replace":can_replace,
+            "replace_reason":"" if can_replace else REPLACE_UNAVAILABLE,"destination_mode":mode}
+
+
+def copy_name(name,occupied):
+    stem,extension=posixpath.splitext(name)
+    for n in range(1,LIMIT+1):
+        suffix=f"副本{n}"+extension
+        available=255-len(suffix.encode("utf-8"))
+        if available<1:break
+        prefix=stem.encode("utf-8")[:available].decode("utf-8","ignore")
+        candidate=prefix+suffix
+        if name_key(candidate) not in occupied:return candidate
+    raise ValueError("无法生成不重名的副本名称")
+
+
 def send(profiles,data,entries,emit=None):
     row=profiles.get(data.get("server"))
     folder=relative(data.get("folder",""))
@@ -692,16 +798,44 @@ def send(profiles,data,entries,emit=None):
     try:
         with connection(row) as client:
             path=checked_folder(client,row,folder)
+            policy=data.get("conflict_policy")
+            approvals={}
+            if policy=="replace":
+                if not isinstance(client,DAV) or not client.can_lock(path):
+                    raise ValueError(REPLACE_UNAVAILABLE)
+                rows=data.get("approved_conflicts")
+                if not isinstance(rows,list) or not rows or len(rows)>LIMIT:
+                    raise ValueError("请重新确认要替换的文件")
+                files=set(client.directories(path,all_names=True,files_only=True))
+                for item in rows:
+                    if not isinstance(item,dict) or not re.fullmatch(r"[a-f0-9]{64}",str(item.get("token",""))):
+                        raise ValueError("请重新确认要替换的文件")
+                    name=leaf(item.get("name"))
+                    if name not in files:raise ValueError("目标已变化或不是普通文件，不会覆盖")
+                    if name in approvals:raise ValueError("批准列表包含重复文件")
+                    approvals[name]=item["token"]
+            if policy not in (None,"","copy","replace"):
+                raise ValueError("无效的重名处理选项")
+            occupied=destination_names(client,path) if policy=="copy" else set()
             if isinstance(client,FTP):
                 folder=posixpath.join(folder,client.start(path))
             entries=list(entries)
+            if not set(approvals).issubset({name for name,_,_ in entries}):
+                raise ValueError("批准列表与发送文件不符")
+            reserved=occupied|{name_key(name) for name,_,_ in entries}
             meter=SendMeter(sum(length for _,length,_ in entries),emit)
             meter.advance(force=True)
             for name,length,opener in entries:
                 leaf(name)
+                if name_key(name) in occupied:
+                    if policy!="copy":raise ValueError("有同名照片，不会覆盖")
+                    name=copy_name(name,reserved)
+                occupied.add(name_key(name))
+                reserved.add(name_key(name))
                 with opener() as source:
                     reader=SizedReader(source,length,meter.advance)
-                    client.put(path,name,reader,length)
+                    if name in approvals:client.put(path,name,reader,length,approved=approvals.pop(name))
+                    else:client.put(path,name,reader,length)
                     # A transport may consume exactly Content-Length without an EOF read.
                     if reader.left:
                         raise ValueError("传输长度不完整")

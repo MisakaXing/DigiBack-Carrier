@@ -71,7 +71,7 @@ class AlbumShare final : public QObject {
         QObject::connect(deadline,&QTimer::timeout,job,[finish,action]{
             finish({{"error",action=="remote-probe"?"探测超时，临时探测文件的清理状态未知":"远程存储操作超时，请检查网络后重试"}});
         });
-        deadline->start(action=="remote-probe"?7000:(action=="remote-browse"||action=="remote-mkdir")?15000:5000);
+        deadline->start(action=="remote-probe"?7000:(action=="remote-browse"||action=="remote-mkdir"||action=="remote-conflicts")?15000:5000);
         job->start("python3",{tool(),action});
         job->write(QJsonDocument(data).toJson(QJsonDocument::Compact));
         job->closeWriteChannel();
@@ -245,7 +245,9 @@ private:
                 process.start("python3",{tool(),op});
                 process.write(QJsonDocument(data).toJson(QJsonDocument::Compact));
                 process.closeWriteChannel();
-            },deleting,deleting,760,op=="remote-send");
+            },deleting,deleting,op=="remote-send"?1024:760,op=="remote-send",
+            QString("已选 %1 张照片%2").arg(data["selected"].toArray().size())
+                .arg(data["raw"].toBool()?"，包含 RAW":""));
         operation->setProperty("albumDialog",true);
         operation->open();
     }

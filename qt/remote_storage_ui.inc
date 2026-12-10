@@ -420,7 +420,37 @@ private:
     protected:
         void resizeEvent(QResizeEvent *event)override{QLabel::resizeEvent(event);refreshText();}
     };
-    class RemoteFolderList final : public SettingsList {
+    class RemoteFolderList final : public QListWidget {
+        class FolderRow final : public QStyledItemDelegate {
+            bool light;
+        public:
+            FolderRow(QObject *owner,bool value):QStyledItemDelegate(owner),light(value){}
+            void paint(QPainter *p,const QStyleOptionViewItem &option,const QModelIndex &index)const override{
+                if(!option.rect.isValid())return;
+                const bool selected=option.state.testFlag(QStyle::State_Selected);
+                const auto fg=QColor(selected?(light?"#074f9e":"#b5daff"):(light?"#18212b":"#f2f4f6"));
+                p->save();p->setRenderHint(QPainter::Antialiasing);
+                if(selected){
+                    p->setPen(QPen(QColor(light?"#0865c4":"#82c2ff"),2));
+                    p->setBrush(QColor(light?"#e7f1ff":"#203954"));
+                    p->drawRoundedRect(QRectF(option.rect).adjusted(5,2,-5,-2),16,16);
+                }
+                // Use a device-independent outline instead of the native theme's
+                // selected-icon pixmap (which may carry a square backdrop).
+                const int x=option.rect.left()+21,y=option.rect.center().y()-12;
+                QPainterPath folder;
+                folder.moveTo(x,y+5);folder.lineTo(x,y);folder.lineTo(x+10,y);
+                folder.lineTo(x+14,y+5);folder.lineTo(x+31,y+5);folder.lineTo(x+31,y+23);
+                folder.lineTo(x,y+23);folder.closeSubpath();
+                p->setPen(QPen(fg,2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));p->setBrush(Qt::NoBrush);p->drawPath(folder);
+                const QRect label=option.rect.adjusted(69,0,-19,0);
+                p->setPen(fg);p->setFont(option.font);
+                p->drawText(label,Qt::AlignVCenter|Qt::AlignLeft|Qt::TextSingleLine,
+                    option.fontMetrics.elidedText(index.data(Qt::DisplayRole).toString(),Qt::ElideMiddle,qMax(0,label.width())));
+                p->restore();
+            }
+        };
+        QColor surface;
         QElapsedTimer clock;
         QPersistentModelIndex down,last;
         QPointF start,lastPos;
@@ -463,10 +493,26 @@ private:
             }
         }
     public:
-        explicit RemoteFolderList(QWidget *parent):SettingsList(parent){
+        explicit RemoteFolderList(QWidget *parent):QListWidget(parent){
+            const bool light=remoteLightTheme(parent->parentWidget());
+            surface=QColor(light?"#f9fbfe":"#22272f");
             clock.start();viewport()->setAttribute(Qt::WA_AcceptTouchEvents);
+            viewport()->setAttribute(Qt::WA_OpaquePaintEvent);
+            setFrameStyle(QFrame::NoFrame);
+            QFont textFont=font();textFont.setPixelSize(parent->parentWidget()->height()<850?25:31);setFont(textFont);
+            setItemDelegate(new FolderRow(this,light));
         }
     protected:
+        void paintEvent(QPaintEvent *event)override{
+            {QPainter p(viewport());p.fillRect(event->rect(),surface);}
+            QListWidget::paintEvent(event);
+        }
+        void scrollContentsBy(int dx,int dy)override{
+            QListWidget::scrollContentsBy(dx,dy);
+            // Repaint the stable opaque viewport instead of leaving the old
+            // cached GPU rows mapped above newly scrolled contents.
+            viewport()->update();
+        }
         bool viewportEvent(QEvent *event)override{
             switch(event->type()){
             case QEvent::TouchBegin:case QEvent::TouchUpdate:case QEvent::TouchEnd:{
@@ -479,7 +525,7 @@ private:
                 const auto pointPos=[this](const QTouchEvent::TouchPoint &point){return QPointF(viewport()->mapFromGlobal(point.screenPos().toPoint()));};
 #endif
                 if(event->type()==QEvent::TouchBegin){
-                    finishGpuScroll();touch=true;
+                    touch=true;
                     if(points.size()==1){finger=points.first().id();begin(pointPos(points.first()),true);}
                     else finger=-1;
                 }else{
@@ -493,7 +539,7 @@ private:
                 event->accept();return true;}
             case QEvent::TouchCancel:
                 QScroller::scroller(viewport())->stop();touch=false;tracking=false;clearTap();return true;
-            default:return SettingsList::viewportEvent(event);
+            default:return QListWidget::viewportEvent(event);
             }
         }
         void mousePressEvent(QMouseEvent *e)override{
@@ -503,11 +549,39 @@ private:
         void mouseMoveEvent(QMouseEvent *e)override{if(!touch)movePoint(e->pos(),true);e->accept();}
         void mouseReleaseEvent(QMouseEvent *e)override{if(!touch&&e->button()==Qt::LeftButton)end(e->pos(),true);e->accept();}
         void mouseDoubleClickEvent(QMouseEvent *e)override{mousePressEvent(e);}
-        void wheelEvent(QWheelEvent *e)override{clearTap();SettingsList::wheelEvent(e);}
+        void wheelEvent(QWheelEvent *e)override{clearTap();QListWidget::wheelEvent(e);}
     };
 #ifdef PHASEONE_REMOTE_FOLDER_FIXTURE
     friend struct RemoteFolderUiFixture;
 #endif
+    QString remoteConflictChoice(QWidget *parent,const QJsonObject &plan){
+        RemoteDialog prompt(parent,"发现同名文件");remoteCard(prompt,"conflicts");
+        const auto rows=plan["conflicts"].toArray();
+        const bool replaceAllowed=plan["can_replace"].toBool(false);
+        auto *intro=remoteLabel(QString("目标目录已有 %1 个同名文件。请选择如何处理；未选择前不会发送。").arg(rows.size()));
+        prompt.body->addWidget(intro);
+        auto *names=remoteList(prompt);names->setObjectName("remoteConflictNames");
+        names->setSelectionMode(QAbstractItemView::NoSelection);names->setFocusPolicy(Qt::NoFocus);
+        for(const auto &v:rows){
+            const auto name=v.toObject()["name"].toString();auto *i=new QListWidgetItem(name,names);
+            i->setToolTip(name.toHtmlEscaped());i->setSizeHint(QSize(0,42));
+        }
+        prompt.body->addWidget(names,1);
+        auto *note=remoteLabel(replaceAllowed?
+            QString("替换只影响本次列出的文件。创建副本会保留原文件，在扩展名前依次加上「副本1」「副本2」…"):
+            plan["replace_reason"].toString("此连接不能安全替换现有文件。创建副本会保留原文件。"));
+        prompt.body->addWidget(note);
+        auto *actions=new QHBoxLayout;prompt.pinActions(actions);
+        auto *cancel=remoteButton(actions,"取消","remoteConflictCancel");
+        auto *replace=remoteButton(actions,"替换","remoteConflictReplace");
+        auto *copy=remoteButton(actions,"创建副本","remoteConflictCopy",true);
+        replace->setProperty("dialogDanger",true);replace->setEnabled(replaceAllowed);
+        QString choice;
+        connect(cancel,&QPushButton::clicked,&prompt,&QDialog::reject);
+        connect(replace,&QPushButton::clicked,&prompt,[&]{if(replaceAllowed){choice="replace";prompt.accept();}});
+        connect(copy,&QPushButton::clicked,&prompt,[&]{choice="copy";prompt.accept();});
+        return prompt.exec()==QDialog::Accepted?choice:QString();
+    }
     bool pickRemoteFolder(const QJsonObject &server,QJsonObject &data,QString &shown){
         using namespace TouchSettings;
         RemoteDialog d(owner,"选择保存文件夹");remoteCard(d,"folders");
@@ -529,7 +603,8 @@ private:
         auto *open=remoteButton(bar,"打开","remoteOpenFolder");
         auto *ok=remoteButton(bar,"存到这里","remoteChooseFolder",true);
         connect(back,&QPushButton::clicked,&d,&QDialog::reject);
-        QString current,attempt;int generation=0;QPointer<QProcess> activeBrowse;
+        QString current,attempt;int generation=0;QPointer<QProcess> activeBrowse,activeConflict;
+        QJsonObject conflictPlan;QString conflictChoice;
         auto scopedPath=[&](const QString &relative){QString base=server["directory"].toString("/");
             if(server["protocol"]=="smb"&&!server["share"].toString().isEmpty())
                 base="/"+server["share"].toString()+(base.startsWith('/')?base:"/"+base);
@@ -540,6 +615,8 @@ private:
         std::function<void(QString)> browse=[&](QString relative){
             attempt=relative;int token=++generation;
             if(activeBrowse&&activeBrowse->state()!=QProcess::NotRunning)activeBrowse->kill();
+            if(activeConflict&&activeConflict->state()!=QProcess::NotRunning)activeConflict->kill();
+            conflictPlan={};conflictChoice.clear();
             path->setPath(server["name"].toString()+"  ›  "+scopedPath(relative));ok->setEnabled(false);
             ready=false;clearChoice();create->setEnabled(false);list->clear();refresh->setEnabled(false);status->setStyleSheet({});status->setText("正在读取文件夹…");
             up->setEnabled(!relative.isEmpty());root->setEnabled(!relative.isEmpty());
@@ -555,7 +632,28 @@ private:
                 ready=true;
                 const bool writableLocation=!r["namespace_root"].toBool();
                 status->setText(!writableLocation?"请选择共享并点「打开」。":list->count()?"轻点选择，双击打开；也可存到当前位置。":"此目录没有子文件夹，可以存到这里。");
-                ok->setEnabled(writableLocation);create->setEnabled(writableLocation);
+                create->setEnabled(writableLocation);
+                if(!writableLocation)return;
+                if(!data["selected"].isArray()){ok->setEnabled(true);return;}
+                QJsonObject check=data;check["server"]=server["id"];check["folder"]=relative;
+                status->setText("正在检查同名文件…");
+                activeConflict=request(&d,"remote-conflicts",check,[&,token](QJsonObject plan){
+                    if(generation!=token)return;
+                    const auto rows=plan["conflicts"].toArray();
+                    bool valid=plan["conflicts"].isArray()&&rows.size()<=4000;
+                    for(const auto &v:rows){
+                        const auto o=v.toObject();
+                        if(o["name"].toString().isEmpty()||(plan["can_replace"].toBool()&&o["token"].toString().isEmpty())){valid=false;break;}
+                    }
+                    if(plan.contains("error")||!valid){
+                        status->setText(plan["error"].toString("无法确认是否有同名文件，请刷新重试。"));
+                        return;
+                    }
+                    conflictPlan=plan;
+                    status->setText(rows.isEmpty()?"没有同名文件，可以存到这里。":
+                        QString("发现 %1 个同名文件，点「存到这里」后选择处理方式。").arg(rows.size()));
+                    ok->setEnabled(true);
+                });
             });
         };
         connect(up,&QPushButton::clicked,&d,[&]{int n=attempt.lastIndexOf('/');browse(n<0?QString():attempt.left(n));});
@@ -612,9 +710,20 @@ private:
             QTimer::singleShot(0,&form,[=]{keyboard->openFor(edit);});
             if(form.exec()==QDialog::Accepted&&!created.isEmpty())browse(created);
         });
-        connect(ok,&QPushButton::clicked,&d,&QDialog::accept);
+        connect(ok,&QPushButton::clicked,&d,[&]{
+            if(!ready||!ok->isEnabled())return;
+            if(!conflictPlan["conflicts"].toArray().isEmpty()){
+                conflictChoice=remoteConflictChoice(&d,conflictPlan);
+                if(conflictChoice.isEmpty())return;
+            }
+            d.accept();
+        });
         browse("");if(d.exec()!=QDialog::Accepted)return false;
         data["server"]=server["id"];data["folder"]=current;
+        data.remove("conflict_policy");data.remove("approved_conflicts");
+        if(!conflictChoice.isEmpty()){
+            data["conflict_policy"]=conflictChoice;data["approved_conflicts"]=conflictPlan["conflicts"];
+        }
         shown=server["name"].toString()+" · "+scopedPath(current);return true;
     }
     struct RemoteProbe { QString state,reason; quint64 version=0; };
@@ -803,9 +912,14 @@ public:
                 continue;
             }
             if(op=="browse"){QString shown;if(!pickRemoteFolder(selected,data,shown))continue;
-                remoteOrigin=selected["name"].toString()+" · "+selected["directory"].toString("/");if(!remoteOrigin.endsWith('/'))remoteOrigin+='/';
+                QString base=selected["directory"].toString("/");
+                const auto protocol=selected["protocol"].toString();
+                if(protocol=="smb"&&!selected["share"].toString().isEmpty())
+                    base="/"+selected["share"].toString()+(base.startsWith('/')?base:"/"+base);
+                remoteOrigin=selected["name"].toString()+" · "+base;if(!remoteOrigin.endsWith('/'))remoteOrigin+='/';
                 QString message="目的地："+shown;
-                auto protocol=selected["protocol"].toString();
+                if(data["conflict_policy"]=="copy")message+="\n同名文件：保留原件，创建副本。";
+                if(data["conflict_policy"]=="replace")message+="\n同名文件：仅替换已确认的文件。";
                 if(protocol=="ftp"||protocol=="ftps")message+="\n将在所选目录内新建 DigiBack 批次文件夹。";
                 launch("remote-send","发送到远程存储","开始发送",message,data);return;}
         }

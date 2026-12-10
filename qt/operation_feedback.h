@@ -507,16 +507,42 @@ class OperationDialog final : public CardDialog {
 public:
     OperationDialog(QWidget *parent,const QString &title,const QString &description,const QString &action,
                     std::function<void(OperationDialog*)> submitted,bool destructive=true,bool holdToConfirm=false,
-                    int width=760,bool pinButtons=false):CardDialog(parent,title,width){
+                    int width=760,bool pinButtons=false,const QString &transferSelection={})
+        :CardDialog(parent,title,width),inlineTransfer(pinButtons){
+        if(inlineTransfer){
+            auto *heading=qobject_cast<QLabel*>(body->itemAt(0)->widget());
+            if(heading)heading->setAlignment(Qt::AlignHCenter);
+            auto *destination=new QLabel(DisplayPaths::text(description),this);
+            destination->setObjectName("transferDestination");
+            destination->setTextFormat(Qt::PlainText);destination->setWordWrap(true);
+            destination->setAlignment(Qt::AlignCenter);
+            if(heading)destination->setFont(heading->font());
+            body->addWidget(destination);
+            auto *selection=new QLabel(transferSelection,this);
+            selection->setTextFormat(Qt::PlainText);
+            selection->setObjectName("panelNote");selection->setAlignment(Qt::AlignCenter);
+            body->addWidget(selection);
+        }
         mark=new StatusMark(this,81);
         mark->setObjectName("operationMark");
-        body->addWidget(mark,0,Qt::AlignHCenter);
-        message=new QLabel(DisplayPaths::text(description),this);
+        auto *statusRow=inlineTransfer?new QHBoxLayout:nullptr;
+        if(statusRow){
+            statusRow->setSpacing(20);statusRow->addStretch(1);
+            auto policy=mark->sizePolicy();policy.setRetainSizeWhenHidden(true);mark->setSizePolicy(policy);
+            statusRow->addWidget(mark,0,Qt::AlignVCenter);
+        }else body->addWidget(mark,0,Qt::AlignHCenter);
+        message=new QLabel(inlineTransfer?QString("等待发送"):DisplayPaths::text(description),this);
+        if(inlineTransfer)message->setObjectName("transferStatus");
         message->setWordWrap(true);
         message->setTextFormat(Qt::PlainText);
         message->setAlignment(Qt::AlignCenter);
         message->setMinimumHeight(66);
-        body->addWidget(message);
+        if(statusRow){
+            message->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+            statusRow->addWidget(message,5);
+            statusRow->addStretch(1);
+            body->addLayout(statusRow);
+        }else body->addWidget(message);
         detail=new ErrorDetails(this);
         body->addWidget(detail);
         auto *buttons=new QHBoxLayout;
@@ -598,9 +624,11 @@ public:
         busy=false;complete=true;
         if(holdConfirm)holdConfirm->finishHold();
         message->setText(ok?DisplayPaths::text(text):windowTitle()+"未完成");
-        detail->setError(ok?QString():text);
+        if(inlineTransfer)message->setText(ok?DisplayPaths::text(text):
+            QString("发送未完成\n")+DisplayPaths::text(text));
+        detail->setError(ok||inlineTransfer?QString():text);
         detail->hide();
-        toggleDetail->setVisible(!ok&&!text.isEmpty());
+        toggleDetail->setVisible(!inlineTransfer&&!ok&&!text.isEmpty());
         mark->setState(ok?StatusMark::Success:StatusMark::Failure);
         cancel->hide();confirm->setText("完成");
         confirm->setProperty("dialogDanger",false);
@@ -624,5 +652,6 @@ private:
     StatusMark *mark;
     QElapsedTimer loadingClock;
     bool busy=false,complete=false,held=false;
+    const bool inlineTransfer;
 };
 }

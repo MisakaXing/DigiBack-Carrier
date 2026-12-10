@@ -70,6 +70,8 @@ elif cmd == "remote-browse":
         result = dict(folder="客户交付", folders=[])
     else:
         raise AssertionError(data)
+elif cmd == "remote-conflicts":
+    result = dict(conflicts=[], can_replace=False)
 elif cmd == "remote-send":
     (root/"sent").write_text(json.dumps(data))
     for n in (0,512,1024):
@@ -369,7 +371,8 @@ print(json.dumps(result))
             ++step;QTimer::singleShot(0,list,[list,d]{emit list->itemClicked(list->item(0));d->findChild<QPushButton*>("remoteOpenFolder")->click();});
         }else if(step==6&&page=="folders"){
             auto *path=d->findChild<QLabel*>("remotePath");
-            if(path&&path->text().contains("/photos/客户交付")&&text().contains("没有子文件夹")){
+            auto *save=d->findChild<QPushButton*>("remoteChooseFolder");
+            if(path&&path->text().contains("/photos/客户交付")&&save&&save->isEnabled()){
                 const auto capture=qEnvironmentVariable("PHASEONE_TEST_REMOTE_CAPTURE");
                 if(!capture.isEmpty())d->grab().save(capture+"/folders.png");
                 press("remoteChooseFolder");}
@@ -392,6 +395,8 @@ print(json.dumps(result))
             const auto *m=dialog->findChild<QWidget*>("operationMark");
             if(m&&(m->property("operationState").toInt()==TouchSettings::StatusMark::Loading||
                    m->property("operationState").toInt()==TouchSettings::StatusMark::Transfer)&&!didCancel){
+                auto *target=dialog->findChild<QLabel*>("transferDestination");
+                require(target&&target->isVisible()&&target->text().contains("客户交付"),"destination persists through preparation and progress");
                 auto *cancel=button(dialog,"取消发送");
                 require(cancel&&cancel->isEnabled(),"cancel is immediately available");
                 auto bounds=QRect(cancel->mapTo(dialog,QPoint()),cancel->size());
@@ -426,18 +431,14 @@ print(json.dumps(result))
     auto *mark=outcome?outcome->findChild<QWidget*>("operationMark"):nullptr;
     require(mark&&mark->property("operationState").toInt()==((fail||cancelRun)?TouchSettings::StatusMark::Failure:TouchSettings::StatusMark::Success),
             "partial failure returned with exit code zero must not display success");
-    if(cancelRun){
-        auto *details=button(outcome,"查看详情");
-        require(didCancel&&details,"cancellation produces a non-success outcome");
-        details->click();
-        require(outcome->findChild<QTextEdit*>("errorDetails")->toPlainText().contains("已取消发送"),"cancellation receipt");
-    }else if(fail){
-        auto *details=button(outcome,"查看详情");
-        require(details!=nullptr,"failure details available");
-        details->click();
-        auto *error=outcome->findChild<QTextEdit*>("errorDetails");
-        require(error&&error->toPlainText().contains("远程目录没有写权限")&&error->toPlainText().contains("已发送 1 个文件"),
-                "partial result and error preserved");
-    }
+    auto *inlineStatus=outcome->findChild<QLabel*>("transferStatus");
+    require(inlineStatus&&inlineStatus->isVisible()&&outcome->findChild<QLabel*>("transferDestination")->isVisible(),
+            "target and outcome remain on the same visible card");
+    require(!button(outcome,"查看详情"),"no separate details affordance for a remote send");
+    if(cancelRun)
+        require(didCancel&&inlineStatus->text().contains("已取消发送"),"inline cancellation receipt");
+    else if(fail)
+        require(inlineStatus->text().contains("远程目录没有写权限")&&inlineStatus->text().contains("已发送 1 个文件"),
+                "inline partial error preserves the server reason and partial receipt");
     return 0;
 }

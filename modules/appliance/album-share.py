@@ -114,7 +114,7 @@ def file_identity(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def selected_files(data, medium, device_number, include_raw):
+def selected_files(data, medium, device_number, include_raw, *, names_only=False):
     mount = MOUNT if medium == "internal" else SD
     allowed = (mount / "photo", mount / "photos")
     entries = data.get("selected")
@@ -140,7 +140,7 @@ def selected_files(data, medium, device_number, include_raw):
             if info.st_dev != device_number or not stat.S_ISREG(info.st_mode):
                 raise ValueError("照片所在存储已更换")
             identity = file_identity(info)
-            length = raw_preview(path,identity).getbuffer().nbytes if preview else info.st_size
+            length = raw_preview(path,identity).getbuffer().nbytes if preview and not names_only else info.st_size
             paths.setdefault(path, (identity,length,preview))
     if not paths:
         raise ValueError("所选照片没有可用的文件")
@@ -718,7 +718,7 @@ def main():
         data = json.loads(raw or "{}")
         if action == "control-qr":
             return respond({"qr":qr_matrix(f"http://{network.SHARE_HOSTNAME}/")})
-        if action in ("remote-list","remote-save","remote-delete","remote-browse","remote-mkdir","remote-send","remote-probe"):
+        if action in ("remote-list","remote-save","remote-delete","remote-browse","remote-mkdir","remote-send","remote-probe","remote-conflicts"):
             import remote_storage as remote
             profiles=remote.Profiles(FTP_PROFILES,network.write_profile)
             if action=="remote-list":
@@ -737,7 +737,7 @@ def main():
             return respond({"servers": ftp_summary(ftp_profiles())})
         if action == "ftp-save":
             return respond(save_ftp(data))
-        if action not in ("move", "delete", "ftp-send", "remote-send", "smart"):
+        if action not in ("move", "delete", "ftp-send", "remote-send", "remote-conflicts", "smart"):
             raise ValueError("照片共享操作无效")
         medium = data.get("medium")
         if medium not in ("internal", "sd"):
@@ -745,11 +745,13 @@ def main():
         change_files = action in ("move", "delete")
         with open_volume(medium, writable=change_files) as (mount, fd):
             device = os.fstat(fd).st_dev
-            paths = selected_files(data, medium, device, change_files or data.get("raw") is True)
+            paths = selected_files(data, medium, device, change_files or data.get("raw") is True, names_only=action=="remote-conflicts")
             if action == "move":
                 return respond(move_files(paths, medium, device))
             if action == "delete":
                 return respond(delete_files(paths, mount, device))
+            if action=="remote-conflicts":
+                return respond(remote.destination_conflicts(profiles,data,(name for _,name in transfer_entries(paths))))
             if action=="remote-send":
                 def entries():
                     for path,name in transfer_entries(paths):
