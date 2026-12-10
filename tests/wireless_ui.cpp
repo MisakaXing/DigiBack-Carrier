@@ -539,6 +539,18 @@ void capacityAndHierarchyTest(){
     check(station->size()==hotspot->size()&&station->x()==hotspot->x(),"Wi-Fi and hotspot role cards have identical geometry");
     check(station->height()==(compact?112:134),"both role cards were laid out using the intended screen breakpoint");
     check(y(station)<y(hotspot)&&y(hotspot)<y(scan),"same-weight mode cards precede scan");
+    auto *hotspotEntry=f.button<QPushButton>("个人热点");
+    if(hotspotEntry->geometry()!=hotspot->rect())
+        throw std::runtime_error(QString("Hotspot feedback geometry %1,%2 %3x%4 != tile %5x%6")
+            .arg(hotspotEntry->x()).arg(hotspotEntry->y()).arg(hotspotEntry->width()).arg(hotspotEntry->height())
+            .arg(hotspot->width()).arg(hotspot->height()).toStdString());
+    QTest::mousePress(hotspotEntry,Qt::LeftButton,Qt::NoModifier,QPoint(hotspotEntry->width()/2,5));
+    check(hotspotEntry->isDown(),"tap by top edge enters pressed state, not just a middle strip");
+    QTest::mouseRelease(hotspotEntry,Qt::LeftButton,Qt::NoModifier,QPoint(hotspotEntry->width()/2,5));
+    auto *back=f.button<QPushButton>("‹ 无线局域网");
+    check(back->isVisible(),"top-edge tap opens the same hotspot subpage");
+    back->click();
+    until([&]{return hotspotEntry->isVisible();},"return to wireless home after edge activation");
     auto *stationTitle=station->findChild<QLabel*>("cardHeading");
     auto *hotspotTitle=hotspot->findChild<QLabel*>("cardHeading");
     check(stationTitle&&hotspotTitle&&stationTitle->font()==hotspotTitle->font(),"role card titles have the same visual weight");

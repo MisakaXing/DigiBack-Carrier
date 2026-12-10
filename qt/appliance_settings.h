@@ -1351,6 +1351,9 @@ public:
         auto *hotspotEntry=new QPushButton;
         hotspotEntry->setAccessibleName("个人热点");
         hotspotEntry->setObjectName("wirelessLink");
+        // The card owns the approved size. A textless QPushButton defaults
+        // to a fixed-height native size hint, shrinking focus and pressed paint.
+        hotspotEntry->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
         wifiState->setObjectName("activeWifiName");
         const bool compact=owner->height()<850;
         const int roleTileHeight=compact?112:134;
