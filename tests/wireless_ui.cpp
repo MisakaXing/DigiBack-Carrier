@@ -183,7 +183,7 @@ print(json.dumps({"interface":state.get("interface", "wlan0"), "wifi_enabled":st
         state("station");
         window.resize(1080,950);
         auto *layout=new QVBoxLayout(&window);
-        for(auto *section:settings.wirelessSections(nullptr))layout->addWidget(section);
+        for(auto *section:settings.wirelessSections())layout->addWidget(section);
         window.show();
     }
     void openAbout(){
@@ -513,6 +513,68 @@ void hotspotRecoveryTest(){
     qInfo("Hotspot recovery: redacted error, delayed readback, polling, navigation, retry, settings lock, and failed stop verified.");
 }
 
+void keyboardTest(){
+    Fixture f;const bool compact=qEnvironmentVariableIsSet("PHASEONE_TEST_COMPACT");
+    f.setAppearance(qEnvironmentVariableIsSet("PHASEONE_TEST_LIGHT"),compact?QSize(1280,720):QSize(1920,1080));
+    f.refresh("station");
+    // Use production shell font, edit and button box metrics so default Qt's
+    // shorter typography cannot mask a compact-mode clipping regression.
+    qApp->setStyleSheet(
+        "QWidget{font-size:24px;}"
+        "QLineEdit{border:1px solid #444c54;border-radius:12px;padding:10px;min-height:40px;}"
+        "QPushButton{border:1px solid #41484e;border-radius:20px;padding:12px 20px;}"
+        "QWidget#dialogCard{border:1px solid #4a5058;border-radius:32px;}"
+        "QScrollArea{border:0;}");
+    auto run=[&](QPushButton *entry,bool hotspot){
+        bool checked=false;
+        QTimer::singleShot(0,[&]{
+            auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            check(dialog,"wireless form is open");
+            auto *ssid=dialog->findChild<QLineEdit*>("wirelessSSID");
+            auto *password=dialog->findChild<QLineEdit*>("wirelessPassword");
+            auto *dock=dialog->findChild<QWidget*>("touchKeyboardDock");
+            check(ssid&&password&&dock&&!dock->isVisible(),"wireless fields exist; keyboard starts closed");
+            auto *scroll=dialog->findChild<QScrollArea*>();
+            check(scroll&&scroll->viewport(),"wireless form scroll viewport exists");
+            auto entirelyVisible=[&](QLineEdit *field){
+                const QRect viewport(scroll->viewport()->mapToGlobal(QPoint(0,0)),scroll->viewport()->size());
+                const QRect editor(field->mapToGlobal(QPoint(0,0)),field->size());
+                return viewport.contains(editor);
+            };
+            auto *motion=dock->findChild<QLabel*>("keyboardMotionKeys");
+            auto *live=dock->findChild<QWidget*>("touchKeyboardSurface");
+            check(motion&&live,"shared keyboard has a visual motion layer and live keys");
+            QTest::mouseClick(ssid,Qt::LeftButton);
+            until([&]{return motion->isVisible()&&motion->y()>0&&motion->y()<dock->height();},
+                  "wireless keyboard draws an intermediate opening position");
+            until([&]{return dock->isVisible()&&live->isVisible()&&!motion->isVisible();},
+                  "wireless keyboard finishes opening and live input is ready");
+            check(ssid->hasFocus(),"touching network name retains focus");
+            check(entirelyVisible(ssid),"entire focused SSID field is inside form viewport");
+            auto *next=dock->findChild<QPushButton*>("touchKeyboardNext");
+            QTest::mouseClick(next,Qt::LeftButton);wait(30);
+            check(password->hasFocus()&&password->echoMode()==QLineEdit::Password,"next selects masked password");
+            check(entirelyVisible(password),"entire focused password field is inside form viewport");
+            check(password->mapToGlobal({0,password->height()}).y()<dock->mapToGlobal({0,0}).y(),"wireless password above keyboard");
+            auto *done=dock->findChild<QPushButton*>("touchKeyboardDone");
+            QTest::mouseClick(done,Qt::LeftButton);
+            until([&]{return motion->isVisible()&&motion->y()>0&&motion->y()<dock->height();},
+                  "wireless keyboard draws an intermediate closing position");
+            until([&]{return !dock->isVisible();},"Done dismisses wireless keyboard at the endpoint");
+            check(hotspot==dialog->windowTitle().contains("个人热点"),"correct wireless entry route");
+            checked=true;dialog->reject();
+        });
+        entry->click();
+        check(checked,"keyboard dialog exercised");
+    };
+    run(f.button<QPushButton>("手动加入网络"),false);
+    f.button<QPushButton>("个人热点")->click();wait(80);
+    run(f.button<QPushButton>("热点名称"),true);
+    qApp->setStyleSheet({});
+    check(!f.get("mutations").contains("hotspot-save")&&!f.get("mutations").contains("wifi-connect"),
+          "keyboard Cancel does not change Wi-Fi or hotspot configuration");
+}
+
 void listMotionTest(){
     Fixture f;
     f.refresh("station");
@@ -833,6 +895,7 @@ int main(int argc,char **argv){
         if(scenario=="switch")switchTest();
         else if(scenario=="roles"){roleTest();hotspotRecoveryTest();missingHardwareTest();}
         else if(scenario=="selection")selectionTest();
+        else if(scenario=="keyboard")keyboardTest();
         else if(scenario=="list-motion")listMotionTest();
         else if(scenario=="error-motion")errorMotionTest();
         else if(scenario=="firewire-about")firewireAboutTest();

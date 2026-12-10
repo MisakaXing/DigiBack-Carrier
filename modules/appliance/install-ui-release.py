@@ -45,7 +45,7 @@ if packet_overrides:
     env_file.write_text('\n'.join(lines) + '\n')
 for filename,source in [('photo_beep.py','modules/appliance/photo_beep.py'),('mirror_capture.py','modules/storage/mirror_capture.py'),('port_power.py','modules/appliance/port_power.py'),('power-policy.py','modules/appliance/power-policy.py'),('battery_adc.py','modules/appliance/battery_adc.py'),('photo_storage.py','modules/storage/photo_storage.py'),('display-control.py','modules/appliance/display-control.py'),('settings-service.py','modules/appliance/settings-service.py')]:shutil.copy2(S/source,stage/'share/tools'/filename)
 shutil.copy2(S/'tools/package_h25_iiq.py',stage/'share/tools/package_h25_iiq.py')
-for name in ('album-share.py','web-control.py','wifi-portal.py'):
+for name in ('album-share.py','remote_storage.py','web-control.py','wifi-portal.py'):
     shutil.copy2(S/'modules/appliance'/name,stage/'share/tools'/name)
 shutil.copytree(S/'modules/appliance/web',stage/'share/tools/web',dirs_exist_ok=True)
 shutil.copy2(S/'modules/appliance/board-diagnostics.py',stage/'share/tools/board-diagnostics.py')
@@ -92,6 +92,8 @@ run('systemctl','daemon-reload')
 run(*u,'activate',R,'--check-json',check,'--health-json',health,'--service','phaseone-ts1f.service')
 run('install','-m','0644',S/'deploy/ts1f/phaseone-wifi-time-sync.service','/etc/systemd/system/phaseone-wifi-time-sync.service')
 run('install','-D','-m','0755',S/'deploy/ts1f/70-phaseone-wifi-time-sync','/etc/NetworkManager/dispatcher.d/no-wait.d/70-phaseone-wifi-time-sync')
+run('install','-D','-m','0644',S/'deploy/ts1f/ntpsec.service.d/70-phaseone-auto-time.conf',
+    '/etc/systemd/system/ntpsec.service.d/70-phaseone-auto-time.conf')
 run('systemctl','daemon-reload')
 run('systemctl','--no-block','start','phaseone-wifi-time-sync.service')
 # Early boot must also know about the new image size and 4 GiB floor.

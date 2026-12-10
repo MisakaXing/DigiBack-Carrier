@@ -1,5 +1,34 @@
 #!/usr/bin/env python3
 """File transfers selected on the device. Requests are passed on stdin."""
+import sys
+
+
+def remote_list_main():
+    """Read local configuration only, without loading the appliance stack."""
+    import json
+    from pathlib import Path
+    import remote_storage
+
+    try:
+        raw = sys.stdin.read(768 * 1024 + 1)
+        if len(raw) > 768 * 1024:
+            raise ValueError("远程存储列表请求过大")
+        json.loads(raw or "{}")
+        # Same persistent profile location as photo_storage.BASE/storage.
+        profile = Path("/userdata/phaseone/storage/ftp-servers.json")
+        result = remote_storage.Profiles(profile, None).summary()
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        return 0
+    except (OSError, ValueError, TypeError, KeyError):
+        print(json.dumps({"error":"无法读取本机的远程存储配置"}, ensure_ascii=False), flush=True)
+        return 1
+
+
+if __name__=="__main__" and sys.argv[1:2]==["remote-list"]:
+    sys.dont_write_bytecode=True
+    sys.exit(remote_list_main())
+
+
 import contextlib
 import ctypes
 import fcntl
@@ -18,7 +47,6 @@ import ssl
 import stat
 import string
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
@@ -690,11 +718,24 @@ def main():
         data = json.loads(raw or "{}")
         if action == "control-qr":
             return respond({"qr":qr_matrix(f"http://{network.SHARE_HOSTNAME}/")})
+        if action in ("remote-list","remote-save","remote-delete","remote-browse","remote-send","remote-probe"):
+            import remote_storage as remote
+            profiles=remote.Profiles(FTP_PROFILES,network.write_profile)
+            if action=="remote-list":
+                return respond(profiles.summary())
+            if action=="remote-save":
+                return respond(profiles.change(data))
+            if action=="remote-delete":
+                return respond(profiles.change(data,delete=True))
+            if action=="remote-probe":
+                return respond(remote.probe(profiles,data))
+            if action=="remote-browse":
+                return respond(remote.browse(profiles,data))
         if action == "ftp-list":
             return respond({"servers": ftp_summary(ftp_profiles())})
         if action == "ftp-save":
             return respond(save_ftp(data))
-        if action not in ("move", "delete", "ftp-send", "smart"):
+        if action not in ("move", "delete", "ftp-send", "remote-send", "smart"):
             raise ValueError("照片共享操作无效")
         medium = data.get("medium")
         if medium not in ("internal", "sd"):
@@ -707,6 +748,12 @@ def main():
                 return respond(move_files(paths, medium, device))
             if action == "delete":
                 return respond(delete_files(paths, mount, device))
+            if action=="remote-send":
+                def entries():
+                    for path,name in transfer_entries(paths):
+                        identity,length,preview=paths[path]
+                        yield name,length,(lambda p=path,i=identity,v=preview: raw_preview(p,i) if v else open_selected(p,i))
+                return respond(remote.send(profiles,data,entries()))
             if action == "ftp-send":
                 return respond(send_ftp(data, paths))
             smart_share(paths)

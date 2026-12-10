@@ -850,16 +850,23 @@ class ApplianceSettings : public QObject {
         return true;
     }
 
-    // The dedicated device has no desktop keyboard. This keypad is hosted
-    // inside the dialog and edits the field that last received focus.
+    // The shared keyboard reserves bottom space without obscuring the form.
     QJsonObject networkForm(bool accessPoint,QString name={},QString bssid={}) {
-        TouchSettings::CardDialog dialog(owner,accessPoint?"个人热点":"连接 Wi-Fi",1200);
-        auto *layout=dialog.body;
+        TouchSettings::CardDialog dialog(owner,accessPoint?"个人热点":"连接 Wi-Fi",1200,false);
+        auto *scroll=new SettingsScroll;
+        scroll->enableScrollPosition();
+        auto *form=new QWidget;
+        auto *layout=new QVBoxLayout(form);
+        scroll->setWidget(form);
+        scroll->setMinimumHeight(110);
+        dialog.body->addWidget(scroll,1);
         auto *ssid=new QLineEdit(name);
+        ssid->setObjectName("wirelessSSID");ssid->setAccessibleName("网络名称");
         ssid->setContextMenuPolicy(Qt::NoContextMenu);
         ssid->setPlaceholderText("网络名称");
         ssid->setMaxLength(32);
         auto *password=new QLineEdit;
+        password->setObjectName("wirelessPassword");password->setAccessibleName("密码");
         password->setContextMenuPolicy(Qt::NoContextMenu);
         password->setEchoMode(QLineEdit::Password);
         password->setMaxLength(64);
@@ -874,14 +881,15 @@ class ApplianceSettings : public QObject {
             password->setFocus();
         });
         layout->addWidget(reveal);
-        auto *controls=TouchSettings::touchKeyboard(&dialog,layout,{ssid,password},password);
-        layout->addLayout(controls);
         auto *buttons=new QHBoxLayout;
         auto *cancel=action("取消"),*apply=action(accessPoint?"保存":"连接");
-        apply->setProperty("dialogPrimary",true);
+        apply->setProperty("dialogPrimary",true);apply->setAutoDefault(false);
+        cancel->setAutoDefault(false);
         cancel->setProperty("dialogCancel",true);
         buttons->addWidget(cancel,1);buttons->addWidget(apply,1);
         dialog.pinActions(buttons);
+        auto *keyboard=TouchSettings::dockKeyboard(&dialog,static_cast<QVBoxLayout*>(dialog.layout()),scroll,{ssid,password});
+        connect(reveal,&QPushButton::clicked,keyboard,[keyboard,password]{keyboard->openFor(password);});
         const auto valid=[=]{
             const int bytes=password->text().toUtf8().size();
             apply->setEnabled(!ssid->text().isEmpty()&&ssid->text().toUtf8().size()<=32&&
@@ -892,7 +900,9 @@ class ApplianceSettings : public QObject {
         valid();
         connect(cancel,&QPushButton::clicked,&dialog,&QDialog::reject);
         connect(apply,&QPushButton::clicked,&dialog,[&]{if(!ssid->text().isEmpty())dialog.accept();});
-        if(name.isEmpty())ssid->setFocus();else password->setFocus();
+        // Let the user's tap choose the first field; prevent the default
+        // window focus from raising the keyboard before then.
+        cancel->setFocus(Qt::OtherFocusReason);
         if(dialog.exec()!=QDialog::Accepted)return {};
         QJsonObject input{{"ssid",ssid->text()}};
         if(!password->text().isEmpty()||!accessPoint)input["password"]=password->text();
@@ -1266,7 +1276,7 @@ public:
     void setWebPairCode(const QString &code){webCode->setText(code.isEmpty()?"—":code);}
     void defaultWirelessOff(){wifiOffAttempts=3;applyWirelessDefault();}
     void discardWifiSelection(){pendingWifiSelection.reset();}
-    QList<QWidget*> wirelessSections(QWidget *ftp){
+    QList<QWidget*> wirelessSections(){
         using namespace TouchSettings;
         wifiState=details("正在检查无线接口…");wifiState->setTextFormat(Qt::PlainText);
         wirelessFailure=new FailureDisclosure;
@@ -1367,7 +1377,7 @@ public:
         wirelessIndex=new QWidget;
         auto *indexLayout=new QVBoxLayout(wirelessIndex);
         indexLayout->setContentsMargins(0,0,0,0);indexLayout->setSpacing(18);
-        for(auto *item:{section("无线局域网",{row("Wi-Fi",radioSwitch),hotspotEntry}),currentNetwork,networksGroup,ftp})
+        for(auto *item:{section("无线局域网",{row("Wi-Fi",radioSwitch),hotspotEntry}),currentNetwork,networksGroup})
             if(item)indexLayout->addWidget(item);
         networksGroup->hide();
         indexLayout->addStretch();
@@ -1455,9 +1465,9 @@ public:
             if(running.isEmpty())run("wifi-status");else wifiRefreshQueued=true;
         });
         connect(back,&QPushButton::clicked,wirelessIndex,[this,navigate]{navigate(wirelessIndex);});
-        connect(knownWifiEntry,&QPushButton::clicked,savedNetworks,[navigate,savedNetworks]{navigate(savedNetworks,false);});
+        connect(knownWifiEntry,&QPushButton::clicked,savedNetworks,[navigate,savedNetworks]{navigate(savedNetworks);});
         connect(backFromSaved,&QPushButton::clicked,wirelessIndex,[this,navigate]{
-            navigate(wirelessIndex,false);
+            navigate(wirelessIndex);
             if(!wifiScanAge.isValid())requestNearbyScan();
         });
         auto *wirelessTimer=new QTimer(pageStack);
@@ -1576,7 +1586,38 @@ public:
         auto *clockTimer=new QTimer(clock);
         connect(clockTimer,&QTimer::timeout,clock,refreshClock);
         clockTimer->start(1000);
-        addPage("日期与时间",section("系统时钟",{row("当前时间",clock),editTime}),[clock]{
+        auto *netTimeValue=new QCheckBox("联网时自动同步",owner);netTimeValue->hide();
+        auto *netTime=new Switch(netTimeValue,Switch::Interaction::Request);
+        netTime->setObjectName("networkTimeSync");
+        netTime->setEnabled(false);
+        auto *syncRetry=action("重新读取时间同步状态");syncRetry->hide();
+        auto *syncError=details();syncError->setTextFormat(Qt::PlainText);syncError->setWordWrap(true);syncError->hide();
+        const auto requestTime=[this,netTime,syncError,syncRetry](bool write){
+            if(netTime->property("busy").toBool())return;
+            netTime->setProperty("busy",true);netTime->setEnabled(false);syncError->hide();syncRetry->hide();
+            auto *proc=new QProcess(netTime);
+            const bool target=!netTime->isChecked();
+            const auto done=[netTime,syncError,syncRetry,proc,write,target](bool started){
+                if(proc->property("handled").toBool())return;
+                proc->setProperty("handled",true);
+                auto obj=QJsonDocument::fromJson(proc->readAllStandardOutput()).object();
+                const bool ok=started&&proc->exitStatus()==QProcess::NormalExit&&proc->exitCode()==0
+                    &&obj["enabled"].isBool()&&(!write||obj["enabled"].toBool()==target);
+                if(ok)netTime->reflect(obj["enabled"].toBool());
+                else{syncError->setText(obj["error"].toString("未能读取或切换时间同步设置"));syncError->show();syncRetry->show();}
+                netTime->setProperty("busy",false);netTime->setEnabled(ok);proc->deleteLater();
+            };
+            connect(proc,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),netTime,[done](int,QProcess::ExitStatus){done(true);});
+            connect(proc,&QProcess::errorOccurred,netTime,[done](QProcess::ProcessError e){if(e==QProcess::FailedToStart)done(false);});
+            proc->start("python3",{settingsHelperPath(),write?"auto-time-set":"auto-time-status"});
+            if(write)proc->write(QJsonDocument(QJsonObject{{"enabled",target}}).toJson(QJsonDocument::Compact));
+            proc->closeWriteChannel();
+            QTimer::singleShot(30000,proc,[proc]{if(proc->state()!=QProcess::NotRunning)proc->kill();});
+        };
+        connect(netTime,&QCheckBox::clicked,this,[requestTime]{requestTime(true);});
+        connect(syncRetry,&QPushButton::clicked,this,[requestTime]{requestTime(false);});
+        addPage("日期与时间",section("系统时钟",{row("当前时间",clock),row("联网时自动同步",netTime),syncError,syncRetry,editTime}),[clock,requestTime]{
+            requestTime(false);
             clock->setText(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss"));
         });
         updatesFailure=new FailureDisclosure;

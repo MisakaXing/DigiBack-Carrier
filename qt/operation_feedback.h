@@ -287,7 +287,47 @@ class CardDialog : public QDialog {
     QWidget *card;
     int widthHint;
     QWidget *footer=nullptr;
+    QVariantAnimation sheetMotion;
+    QPoint restPosition;
+    int offset=0, resultPending=Rejected;
+    bool leaving=false;
+protected:
+    // Moving the opaque native surface keeps labels, hit rectangles and backing
+    // store together. No screenshots, alpha blending or XShape updates per tick.
+    void beginMotion(int from,int to,int duration,QEasingCurve shape){
+        { QSignalBlocker silent(&sheetMotion);sheetMotion.stop();
+          sheetMotion.setDuration(duration);sheetMotion.setEasingCurve(shape);
+          sheetMotion.setStartValue(qreal(from));sheetMotion.setEndValue(qreal(to));sheetMotion.setCurrentTime(0); }
+        sheetMotion.start();
+    }
+    QPoint sheetOffset() const { return QPoint(0,offset); }
+    void settleSheetFrom(int dy,int duration){
+        if(leaving||!isVisible())return;
+        restPosition=pos()-sheetOffset();offset=dy;move(restPosition+sheetOffset());
+        beginMotion(offset,0,qBound(48,duration,150),QEasingCurve::OutCubic);
+    }
+    bool eventFilter(QObject *target,QEvent *e)override{
+        if(leaving&&(dynamic_cast<QInputEvent*>(e)||e->type()==QEvent::Shortcut)){
+            auto *w=qobject_cast<QWidget*>(target);
+            if(w&&w->window()==this)return true;
+        }
+        return QDialog::eventFilter(target,e);
+    }
+    void enterSheet(){
+        restPosition=pos()-sheetOffset();
+        leaving=false; sheetMotion.stop();
+        offset=18;move(restPosition+sheetOffset());
+        beginMotion(offset,0,100,QEasingCurve::OutCubic);
+    }
 public:
+    void done(int result) override {
+        if(!isVisible()){QDialog::done(result);return;}
+        if(leaving)return;
+        restPosition=pos()-sheetOffset();
+        resultPending=result;leaving=true;setProperty("sheetLeaving",true);qApp->installEventFilter(this);sheetMotion.stop();
+        beginMotion(offset,22,84,QEasingCurve::InQuad);
+    }
+
     // Keep confirm/cancel reachable even when the keyboard and form must scroll.
     void pinActions(QHBoxLayout *actions) {
         Q_ASSERT(!footer);
@@ -301,6 +341,16 @@ public:
     QVBoxLayout *body;
     CardDialog(QWidget *parent,const QString &title,int width,bool scrollCard=true)
         :QDialog(parent,Qt::Dialog|Qt::FramelessWindowHint),widthHint(width){
+        connect(&sheetMotion,&QVariantAnimation::valueChanged,this,[this](const QVariant &v){
+            offset=qRound(v.toReal());move(restPosition+sheetOffset());
+        });
+        connect(&sheetMotion,&QVariantAnimation::finished,this,[this]{
+            if(!leaving)return;
+            qApp->removeEventFilter(this);
+            const int r=resultPending;
+            QPointer<CardDialog> guard(this);QDialog::done(r);
+            if(guard){offset=0;leaving=false;setProperty("sheetLeaving",false);move(restPosition);}
+        });
         setObjectName("themedDialog");
         setWindowTitle(title);
         setModal(true);
@@ -333,7 +383,7 @@ protected:
         if(parentWidget())setMaximumSize(qMax(280,parentWidget()->width()-40),
                                          qMax(280,parentWidget()->height()-44));
         resize(sizeHint());
-        QDialog::showEvent(event);
+        QDialog::showEvent(event);enterSheet();
     }
     void resizeEvent(QResizeEvent *event)override{
         QDialog::resizeEvent(event);

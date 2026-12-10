@@ -19,7 +19,6 @@ public:
         motion.setStartValue(0.);
         motion.setEndValue(1.);
         connect(&motion,&QVariantAnimation::valueChanged,this,[this](const QVariant &value){
-            if(TouchMotion::reduced()){finish();return;}
             progress=value.toReal();
             if(gpuActive){
                 if(gpu->presentOpaque(geometry(),palette().color(QPalette::Window),quads()))return;
@@ -38,7 +37,7 @@ public:
         const QScopedValueRollback<bool> changing(switching,true);
         if(immediate){finish();stack->setCurrentWidget(page);return;}
         auto *previous=stack->currentWidget();
-        if(TouchMotion::reduced()||!previous||!previous->isVisible()){
+        if(!previous||!previous->isVisible()){
             stack->setCurrentWidget(page);
             finish();
             return;
@@ -101,6 +100,7 @@ public:
         gpuActive=gpu&&gpu->presentOpaque(bounds,palette().color(QPalette::Window),quads());
         if(gpuActive)hide();
         qApp->installEventFilter(this);
+        motion.setDuration(TouchMotion::duration(160,72));
         motion.start();
     }
 
@@ -189,7 +189,7 @@ inline void switchPage(QStackedWidget *stack,QWidget *page,bool immediate=false)
             return;
         }
     }
-    if(immediate||TouchMotion::reduced())stack->setCurrentWidget(page);
+    if(immediate)stack->setCurrentWidget(page);
     else (new SettingsPageTransition(stack))->switchTo(page);
 }
 }

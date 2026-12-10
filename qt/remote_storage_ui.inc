@@ -1,0 +1,573 @@
+// Included inside AlbumShare: one manager shared by Settings and Album.
+// Dialog-owned async requests cannot deliver into another screen or session.
+private:
+    QJsonArray remoteProtocolMetadata;
+    static bool remoteLightTheme(const QWidget *owner){
+        const auto setting=owner->window()->property("lightTheme");
+        return setting.isValid()?setting.toBool():owner->palette().color(QPalette::Window).lightness()>170;
+    }
+    class RemoteDialog : public TouchSettings::CardDialog {
+    public:
+        RemoteDialog(QWidget *parent,const QString &title)
+            :CardDialog(parent,title,1428,false){
+            auto *outer=static_cast<QVBoxLayout*>(layout());
+            outer->setSpacing(0);outer->setContentsMargins(18,12,18,16);
+            const bool compact=parent->height()<850;
+            body->setSpacing(compact?10:16);
+            body->setContentsMargins(compact?20:26,compact?12:24,compact?20:26,compact?6:14);
+            setAttribute(Qt::WA_StyledBackground);
+        }
+        void showEvent(QShowEvent *event)override {
+            CardDialog::showEvent(event);setMaximumHeight(sizeHint().height());
+        }
+        QSize sizeHint()const override{
+            const auto available=parentWidget()->size();
+            return {qMin(1428,qMax(280,available.width()-40)),qMin(968,qMax(280,available.height()-44))};
+        }
+    };
+    class RemoteEditorDialog final : public RemoteDialog {
+        QPointer<QWidget> panel,footer,dock;
+        bool lightTheme=false;
+        bool keyboardOpen=false;
+        QRect visibleCard;
+        void layoutEditor(){
+            if(!isVisible()||!panel||!footer||!dock)return;
+            const QSize area=parentWidget()->size();
+            // Keep the opaque native shell at one size. Move the form and
+            // dock straight to their final positions in the same event turn:
+            // repeated X11 shape changes stalled on the board.
+            const QSize shell(area.width()-16,area.height()-24);
+            if(size()!=shell)setFixedSize(shell);
+            const QPoint origin=parentWidget()->mapToGlobal(QPoint(8,12))+sheetOffset();
+            if(pos()!=origin)move(origin);
+            const int pw=qMin(1100,area.width()*7/10), px=(width()-pw)/2;
+            const int closedHeight=qMin(780,area.height()-100)-24;
+            const int closedTop=(height()-closedHeight)/2;
+            const int keyHeight=qBound(1,dock->sizeHint().height(),qMax(1,height()-220));
+            const int dockTop=height()-12-keyHeight;
+            const int top=keyboardOpen?12:closedTop;
+            const int bottom=keyboardOpen?dockTop-8:closedTop+closedHeight;
+            const int cardHeight=bottom-top;
+            const int fh=qBound(1,footer->sizeHint().height(),qMax(1,cardHeight-1));
+            panel->setGeometry(px,top,pw,cardHeight-fh);
+            footer->setGeometry(px,bottom-fh,pw,fh);
+            dock->setGeometry(0,keyboardOpen?dockTop:height(),width(),keyHeight);
+            const QRect card(px,top,pw,cardHeight);
+            QRegion exposed=TouchSettings::roundedRegion(card,28);
+            if(keyboardOpen)
+                exposed+=TouchSettings::roundedRegion(dock->geometry(),22).intersected(rect());
+            const QRegion previous=mask();
+            if(previous==exposed&&visibleCard==card)return;
+            visibleCard=card;
+            if(previous!=exposed)setMask(exposed);
+            update(exposed);
+        }
+    public:
+        RemoteEditorDialog(QWidget *owner,const QString &title):RemoteDialog(owner,title){
+            setObjectName("remoteEditorWindow");
+            // This is a real opaque X11 window. An ARGB top-level requires a
+            // compositor and can otherwise present a black modal on the board.
+            // The native window mask, not pixel alpha, exposes the owner.
+            setAttribute(Qt::WA_OpaquePaintEvent);
+        }
+        void configureDock(TouchSettings::TouchKeyboardDock *dockWidget){
+            auto *box=static_cast<QVBoxLayout*>(layout());
+            panel=body->parentWidget();dock=dockWidget;
+            // The fixed action row precedes the keyboard. Keep it card-width
+            // in both modes and let the keyboard alone use the wider surface.
+            footer=box->itemAt(1)->widget();
+            panel->setObjectName("remoteEditorPanel");footer->setObjectName("remoteEditorFooter");
+            panel->setAttribute(Qt::WA_StyledBackground);footer->setAttribute(Qt::WA_StyledBackground);
+            box->removeWidget(panel);box->removeWidget(footer);box->removeWidget(dock);
+            box->setSizeConstraint(QLayout::SetNoConstraint);
+            dockWidget->setVisibilityDriver([this](bool open){
+                if(keyboardOpen==open)return;
+                keyboardOpen=open;layoutEditor();
+                // A short native position cue follows the layout change. The
+                // shape and viewport are fixed while this motion settles.
+                settleSheetFrom(open?14:-14,TouchMotion::duration(90,65));
+            });
+            dock->installEventFilter(this);parentWidget()->installEventFilter(this);
+            lightTheme=remoteLightTheme(parentWidget());
+            setStyleSheet(styleSheet()+"QDialog#remoteEditorWindow{border:0;}");
+        }
+    protected:
+        void paintEvent(QPaintEvent *)override{
+            if(!panel||!footer)return;
+            QPainter p(this);p.fillRect(rect(),QColor(lightTheme?"#f9fbfe":"#22272f"));
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setBrush(QColor(lightTheme?"#f9fbfe":"#22272f"));
+            p.setPen(QColor(lightTheme?"#c9d6e6":"#435161"));
+            p.drawRoundedRect(QRectF(visibleCard).adjusted(.5,.5,-.5,-.5),28,28);
+        }
+        void showEvent(QShowEvent *e)override{
+            QDialog::showEvent(e);layoutEditor();enterSheet();
+        }
+        void resizeEvent(QResizeEvent *e)override{QDialog::resizeEvent(e);}
+        bool eventFilter(QObject *target,QEvent *event)override{
+            if((target==parentWidget()&&event->type()==QEvent::Resize)||
+               (target==dock&&event->type()==QEvent::LayoutRequest))
+                QTimer::singleShot(0,this,[this]{layoutEditor();});
+            return RemoteDialog::eventFilter(target,event);
+        }
+    };
+    static void remoteHeader(RemoteDialog &d,QPushButton *back,const QString &caption={}){
+        auto *heading=d.findChild<QLabel*>("cardHeading");
+        auto *header=new QHBoxLayout;header->setSpacing(18);
+        if(back){
+            back->setText("‹");back->setAccessibleName("返回");back->setObjectName("remoteBack");
+            back->setFixedSize(72,d.parentWidget()->height()<850?58:72);
+            header->addWidget(back);
+        }
+        d.body->removeWidget(heading);header->addWidget(heading,1);
+        d.body->insertLayout(0,header);
+        if(!caption.isEmpty()){auto *label=remoteLabel(caption);label->setObjectName("remoteCaption");d.body->insertWidget(1,label);}
+    }
+    static void remoteCard(QDialog &d,const char *id){
+        d.setProperty("albumDialog",true);d.setProperty("remotePage",id);
+
+        const bool light=remoteLightTheme(d.parentWidget());
+        const bool compact=d.parentWidget()->height()<850;
+        d.setStyleSheet(d.styleSheet()+QStringLiteral(
+            "QDialog[remotePage]{background:%1;border:1px solid %2;border-radius:32px;}"
+            "QDialog[remotePage] QWidget#dialogCard{background:transparent;border:0;}"
+            "QDialog[remotePage] QLabel#remoteCaption{color:%10;font-size:27px;}"
+            "QDialog[remotePage] QLabel{color:%3;font-size:%4px;}"
+            "QDialog[remotePage] QLabel#cardHeading{font-size:%5px;font-weight:650;}"
+            "QDialog[remotePage] QLabel#remoteItemTitle{font-weight:650;}"
+            "QDialog[remotePage] QLabel#remoteItemSubtitle{font-size:25px;}"
+            "QDialog[remotePage] QLabel#remoteItemStatus{font-size:26px;font-weight:650;}"
+            "QDialog[remotePage] QLabel#remotePath{background:%6;color:%7;padding:10px 18px;border-radius:18px;}"
+            "QDialog[remotePage] QFrame#remoteGroup{background:%8;border:1px solid %2;border-radius:24px;}"
+            "QDialog[remotePage] QListWidget{background:%1;color:%3;border:0;}"
+            "QDialog[remotePage] QFrame#remoteRow{background:%8;border:1px solid %2;border-radius:24px;}"
+            "QDialog[remotePage] QFrame#remoteRow[chosen=true]{background:%6;border:2px solid %7;}"
+            "QDialog[remotePage] QListWidget::item{padding:8px 14px;}"
+            "QDialog[remotePage] QListWidget#remoteServers::item:selected{background:transparent;border:0;}"
+            "QDialog[remotePage] QPushButton{background:%8;color:%3;border:1px solid %2;border-radius:18px;font-size:%4px;}"
+            "QDialog[remotePage] QPushButton:disabled{color:%10;}"
+            "QDialog[remotePage] QLineEdit{background:%1;color:%3;border:1px solid %2;border-radius:16px;padding:0 12px;font-size:%4px;}"
+            "QDialog[remotePage] QLineEdit:focus{border:2px solid %9;}"
+            "QDialog[remotePage] QScrollArea,QDialog[remotePage] QScrollArea>QWidget>QWidget{background:%1;border:0;}"
+            "QDialog[remotePage] #touchKeyboardDock{background:%8;border:1px solid %2;border-radius:24px;}"
+            "QDialog[remotePage] #touchKeyboardDock QPushButton{background:%1;font-size:24px;border-radius:12px;}"
+            "QDialog[remotePage] QPushButton[dialogPrimary=true]:enabled{background:%9;color:white;border-radius:24px;}"
+            ).arg(light?"#f9fbfe":"#22272f",light?"#c9d6e6":"#435161",light?"#18212b":"#f2f4f6",
+                  compact?"25":"32",compact?"38":"48",light?"#e7f1ff":"#203954",
+                  light?"#074f9e":"#82c2ff",light?"#edf2f7":"#303a47",light?"#0865c4":"#0868cf").arg(light?"#667587":"#aab6c6"));
+    }
+    static QLabel *remoteLabel(const QString &text={}){
+        auto *l=new QLabel(text);l->setTextFormat(Qt::PlainText);l->setWordWrap(true);
+        return l;
+    }
+    static QPushButton *remoteButton(QHBoxLayout *bar,const QString &title,const char *id,bool primary=false){
+        auto *b=control(title);b->setObjectName(id);
+        if(primary)b->setProperty("dialogPrimary",true);
+        bar->addWidget(b,1);return b;
+    }
+    static SettingsList *remoteList(QDialog &d){
+        auto *list=new SettingsList(&d);
+        list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        list->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        list->setTextElideMode(Qt::ElideMiddle);list->setIconSize(QSize(30,30));
+        list->setMinimumHeight(126);list->setSpacing(d.parentWidget()->height()<850?6:9);
+        list->setAccessibleName("列表");list->setWordWrap(false);
+        QScroller::grabGesture(list->viewport(),QScroller::TouchGesture);
+        return list;
+    }
+    static QIcon remoteLamp(const QColor &color){
+        QPixmap pix(32,32);pix.fill(Qt::transparent);
+        QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);
+        p.setBrush(color);p.drawEllipse(QRectF(5,5,22,22));return QIcon(pix);
+    }
+    static QString protocolTitle(const QString &p){
+        if(p=="webdav")return "WebDAV (HTTPS)";
+        if(p=="smb")return "SMB";
+        if(p=="ftp")return "FTP（未加密）";
+        return p.toUpper();
+    }
+    static int protocolPort(const QString &p){
+        return p=="sftp"?22:p=="smb"?445:p=="webdav"?443:21;
+    }
+    bool editRemote(const QJsonObject &profile,QJsonArray protocols,QString *savedId=nullptr){
+        using namespace TouchSettings;
+        if(protocols.isEmpty())protocols=remoteProtocolMetadata;
+        RemoteEditorDialog d(owner,profile.isEmpty()?"添加远程存储":"编辑远程存储");
+        remoteCard(d,"editor");
+        auto *scroll=new SettingsScroll;scroll->enableScrollPosition();
+        auto *inside=new QWidget;auto *form=new QVBoxLayout(inside);scroll->setWidget(inside);
+        form->setContentsMargins(8,4,8,8);form->setSpacing(12);
+        scroll->setMinimumHeight(110);d.body->addWidget(scroll,1);
+        QString protocol=profile["protocol"].toString("sftp");
+        auto *protocolButton=control("");protocolButton->setObjectName("remoteProtocol");
+        TouchSettings::sizeAction(protocolButton,owner->height()<850?60:84);
+        auto group=[&]{
+            auto *card=new QFrame;card->setObjectName("remoteGroup");form->addWidget(card);
+            auto *grid=new QGridLayout(card);grid->setContentsMargins(18,14,18,14);
+            grid->setSpacing(12);grid->setColumnStretch(0,1);grid->setColumnStretch(1,1);return grid;
+        };
+        auto *basic=group();
+        basic->addWidget(protocolButton,0,1);
+        QList<QLineEdit*> inputs;
+        QList<QPair<QPushButton*,QLineEdit*>> fieldLabels;
+        auto field=[&](const QString &title,const char *key,QGridLayout *grid,int y,int x,int span=1){
+            auto *edit=new QLineEdit(profile.value(key).toString());edit->setObjectName(key);
+            edit->setAccessibleName(title);edit->setContextMenuPolicy(Qt::NoContextMenu);
+            auto *box=new QWidget;auto *stack=new QVBoxLayout(box);stack->setContentsMargins(0,0,0,0);
+            stack->setSpacing(0);
+            auto *label=new TouchAction(title,box);
+            label->setObjectName(QStringLiteral("remoteFieldLabel_")+QString::fromLatin1(key));
+            label->setFocusPolicy(Qt::NoFocus);label->setAutoDefault(false);
+            label->setMinimumHeight(owner->height()<850?32:38);
+            label->setStyleSheet("QPushButton{border:none;background:transparent;text-align:left;padding:0 8px;}");
+            stack->addWidget(label);stack->addWidget(edit);
+            const int fieldHeight=owner->height()<850?72:96;
+            edit->setMinimumHeight(fieldHeight);
+            // Qt's inherited TouchShell stylesheet otherwise replaces the
+            // widget minimum with its generic 40 px QLineEdit content height.
+            edit->setStyleSheet(QStringLiteral("QLineEdit{min-height:%1px;}").arg(fieldHeight-2));
+            grid->addWidget(box,y,x,1,span);inputs<<edit;fieldLabels.append(qMakePair(static_cast<QPushButton*>(label),edit));return edit;
+        };
+        auto *name=field("名称","name",basic,0,0),*host=field("主机地址","host",basic,1,0);
+        const auto existingName=profile["name"].toString();
+        const auto nameRx=QRegularExpression(QStringLiteral("[\\x20-\\x7e]{0,80}")+
+            (existingName.isEmpty()?QString():QString("|")+QRegularExpression::escape(existingName)));
+        name->setValidator(new QRegularExpressionValidator(nameRx,name));
+        name->setAttribute(Qt::WA_InputMethodEnabled,false);
+        name->setPlaceholderText("英文、数字、半角符号");
+        auto *port=field("端口","port",basic,1,1);
+        auto *directory=field("挂载目录","directory",basic,2,0,2);
+        auto *user=field("用户名","user",basic,3,0),*pass=field("密码","password",basic,3,1);
+        auto *share=field("共享名","share",basic,4,0,2);
+        port->setValidator(new QIntValidator(1,65535,port));
+        port->setText(QString::number(profile["port"].toInt(protocolPort(protocol))));
+        if(directory->text().isEmpty())directory->setText("/");
+        pass->setEchoMode(QLineEdit::Password);
+        if(!profile.isEmpty())pass->setPlaceholderText("留空保留原密码");
+        auto *pin=field("主机指纹","host_key",basic,4,0,2);pin->setPlaceholderText("SHA256:… 或使用已信任的主机");
+        auto *state=remoteLabel();form->addWidget(state);
+        port->setProperty("touchKeyboardMode","numeric");
+        auto *bar=new QHBoxLayout;d.pinActions(bar);
+        auto *keys=dockKeyboard(&d,static_cast<QVBoxLayout*>(d.layout()),scroll,inputs);
+        d.configureDock(keys);
+        for(const auto &entry:fieldLabels)
+            connect(entry.first,&QPushButton::clicked,keys,[keys,edit=entry.second]{keys->openFor(edit);});
+        auto *back=control("返回");remoteHeader(d,back);
+        auto *save=remoteButton(bar,"保存","remoteSave",true);
+        back->setFocus(Qt::OtherFocusReason);
+        connect(back,&QPushButton::clicked,&d,&QDialog::reject);
+        auto protocolAvailable=[&](const QString &id){for(const auto &entry:protocols){
+            const auto o=entry.toObject();if(o["id"].toString()==id)return o["supported"].toBool();
+        }return false;};
+        if(profile.isEmpty()&&!protocolAvailable(protocol))for(auto v:protocols){auto o=v.toObject();
+            if(o["supported"].toBool()){protocol=o["id"].toString();port->setText(QString::number(protocolPort(protocol)));break;}}
+        auto update=[&]{
+            protocolButton->setText(protocols.isEmpty()?"正在读取协议…":"协议   "+protocolTitle(protocol)+"   ›");
+            protocolButton->setEnabled(profile.isEmpty()&&!protocols.isEmpty());
+            share->parentWidget()->setVisible(protocol=="smb");
+            pin->parentWidget()->setVisible(protocol=="sftp");
+            const auto typed=name->text();
+            const bool ascii=std::all_of(typed.cbegin(),typed.cend(),[](QChar c){return c.unicode()>=32&&c.unicode()<=126;});
+            const bool unchanged=!profile.isEmpty()&&typed==profile["name"].toString();
+            save->setEnabled((unchanged||(ascii&&typed.size()<=80))&&protocolAvailable(protocol)&&!typed.trimmed().isEmpty()&&
+                !host->text().trimmed().isEmpty()&&port->hasAcceptableInput()&&
+                (protocol!="smb"||!share->text().trimmed().isEmpty()));
+        };
+        protocolButton->setEnabled(profile.isEmpty());
+        connect(protocolButton,&QPushButton::clicked,&d,[&]{
+            keys->dismiss();
+            CardDialog picker(&d,"选择协议",760,false);remoteCard(picker,"protocol");
+            picker.setProperty("lightTheme",remoteLightTheme(owner));
+            // The wheel changes a local draft only; cancelling must not reset
+            // the user's custom port or discard protocol-specific inputs.
+            auto *choices=new QComboBox(&picker);choices->setObjectName("remoteProtocolChoices");choices->hide();
+            for(const auto &v:protocols){
+                const auto o=v.toObject();const auto id=o["id"].toString();
+                const bool ok=o["supported"].toBool();
+                choices->addItem(protocolTitle(id)+(ok?"":" · 本机不支持"),id);
+                if(!ok)static_cast<QStandardItemModel*>(choices->model())->item(choices->count()-1)->setEnabled(false);
+            }
+            choices->setCurrentIndex(choices->findData(protocol));
+            auto *wheel=new OptionWheel("协议",choices,nullptr,owner->height()<850?64:74);
+            wheel->setObjectName("remoteProtocolWheel");picker.body->addWidget(wheel);
+            auto *bar=new QHBoxLayout;picker.body->addLayout(bar);
+            auto *cancel=remoteButton(bar,"取消","remoteProtocolCancel");
+            auto *apply=remoteButton(bar,"确定","remoteProtocolApply",true);
+            auto currentValid=[&]{return protocolAvailable(choices->currentData().toString());};
+            apply->setEnabled(currentValid());
+            connect(choices,QOverload<int>::of(&QComboBox::currentIndexChanged),&picker,[&]{apply->setEnabled(currentValid());});
+            connect(cancel,&QPushButton::clicked,&picker,&QDialog::reject);
+            QString chosen;
+            connect(apply,&QPushButton::clicked,&picker,[&]{
+                if(currentValid()){chosen=choices->currentData().toString();picker.accept();}
+            });
+            wheel->setFocus(Qt::OtherFocusReason);
+            if(picker.exec()==QDialog::Accepted&&!chosen.isEmpty()){
+                const auto id=chosen;
+                if(protocol!=id){protocol=id;port->setText(QString::number(protocolPort(id)));}
+            }
+            update();
+            d.activateWindow();
+            protocolButton->setFocus(Qt::OtherFocusReason);
+        });
+        for(auto *edit:inputs)connect(edit,&QLineEdit::textChanged,&d,update);
+        connect(save,&QPushButton::clicked,&d,[&]{
+            QJsonObject data{{"name",name->text()==existingName?existingName:name->text().trimmed()},{"host",host->text().trimmed()},
+                {"protocol",protocol},{"port",port->text().toInt()},{"directory",directory->text()},
+                {"user",user->text()}};
+            if(!profile.isEmpty())data["id"]=profile["id"];
+            if(!pass->text().isEmpty()||profile.isEmpty())data["password"]=pass->text();
+            if(protocol=="smb")data["share"]=share->text().trimmed();
+            if(protocol=="sftp")data["host_key"]=pin->text().trimmed();
+            keys->dismiss();save->setEnabled(false);inside->setEnabled(false);back->setEnabled(false);
+            request(&d,"remote-save",data,[&](QJsonObject r){
+                if(!r.contains("error")){if(savedId)*savedId=r["saved_id"].toString();d.accept();return;}
+                inside->setEnabled(true);back->setEnabled(true);update();state->setText(r["error"].toString());scroll->ensureWidgetVisible(state);
+            });
+        });
+        update();
+        if(protocols.isEmpty())request(&d,"remote-list",{},[&](QJsonObject r){
+            protocols=r["protocols"].toArray();
+            if(!protocols.isEmpty())remoteProtocolMetadata=protocols;
+            if(protocols.isEmpty())state->setText(r["error"].toString("无法读取本机协议，请关闭后重试。"));
+            else if(!protocolAvailable(protocol))for(auto v:protocols){const auto o=v.toObject();
+                if(o["supported"].toBool()){
+                    protocol=o["id"].toString();port->setText(QString::number(protocolPort(protocol)));break;
+                }}
+            update();
+        });
+        return d.exec()==QDialog::Accepted;
+    }
+    bool pickRemoteFolder(const QJsonObject &server,QJsonObject &data,QString &shown){
+        using namespace TouchSettings;
+        RemoteDialog d(owner,"选择保存文件夹");remoteCard(d,"folders");
+        auto *path=remoteLabel();path->setObjectName("remotePath");
+        auto *navigation=new QHBoxLayout;
+        auto *back=control("返回");remoteHeader(d,back);
+        navigation->addWidget(path,4);auto *up=remoteButton(navigation,"上一级","remoteUp");d.body->addLayout(navigation);
+        auto *list=remoteList(d);list->setObjectName("remoteFolders");d.body->addWidget(list,1);
+        auto *status=remoteLabel();d.body->addWidget(status);
+        auto *bar=new QHBoxLayout;d.pinActions(bar);
+        auto *refresh=remoteButton(bar,"刷新","remoteRefresh"),*ok=remoteButton(bar,"存到这里","remoteChooseFolder",true);
+        connect(back,&QPushButton::clicked,&d,&QDialog::reject);
+        QString current,attempt;int generation=0;QPointer<QProcess> activeBrowse;
+        auto scopedPath=[&](const QString &relative){QString base=server["directory"].toString("/");
+            if(!base.endsWith('/'))base+='/';return relative.isEmpty()?base:base+relative;};
+        std::function<void(QString)> browse=[&](QString relative){
+            attempt=relative;int token=++generation;
+            if(activeBrowse&&activeBrowse->state()!=QProcess::NotRunning)activeBrowse->kill();
+            path->setText(server["name"].toString()+"  ›  "+scopedPath(relative));ok->setEnabled(false);
+            list->clear();refresh->setEnabled(false);status->setStyleSheet({});status->setText("正在读取文件夹…");
+            up->setEnabled(!relative.isEmpty());
+            activeBrowse=request(&d,"remote-browse",{{"server",server["id"]},{"folder",relative}},[&,token,relative](QJsonObject r){
+                if(generation!=token)return;
+                refresh->setEnabled(true);
+                if(r.contains("error")||!r["folders"].isArray()||r["folder"].toString()!=relative){
+                    status->setStyleSheet("color:#d34f4f");status->setText("● 不可用："+r["error"].toString("目录响应无效"));return;}
+                current=relative;
+                for(const auto &item:r["folders"].toArray()){
+                    const auto o=item.toObject();auto *entry=new QListWidgetItem(o["name"].toString()+"  ›",list);
+                    entry->setData(Qt::UserRole,o["path"].toString());entry->setSizeHint(QSize(0,96));}
+                status->setText(list->count()?"选择子文件夹，或存到当前目录。":"此目录没有子文件夹，可以存到这里。");
+                ok->setEnabled(true);
+            });
+        };
+        connect(up,&QPushButton::clicked,&d,[&]{int n=attempt.lastIndexOf('/');browse(n<0?QString():attempt.left(n));});
+        connect(refresh,&QPushButton::clicked,&d,[&]{browse(attempt);});
+        connect(list,&QListWidget::itemClicked,&d,[&](QListWidgetItem *i){
+            const auto next=i->data(Qt::UserRole).toString();browse(next);});
+        connect(ok,&QPushButton::clicked,&d,&QDialog::accept);
+        browse("");if(d.exec()!=QDialog::Accepted)return false;
+        data["server"]=server["id"];data["folder"]=current;
+        shown=server["name"].toString()+" · "+scopedPath(current);return true;
+    }
+    struct RemoteProbe { QString state,reason; quint64 version=0; };
+    QHash<QString,RemoteProbe> remoteProbes;
+    QSet<QString> remoteInFlight, remoteInvalidated;
+    quint64 remoteProbeVersion=0;
+    std::function<void()> remoteProbeUpdated;
+public:
+    void remoteStorage(QJsonObject data={}){
+        using namespace TouchSettings;
+        const bool sharing=!data.isEmpty();bool manage=!sharing;QString testNewId;
+        for(;;){
+            RemoteDialog d(owner,manage?"远程存储":"选择远程存储");remoteCard(d,manage?"manage":"servers");
+            auto *list=remoteList(d);list->setObjectName("remoteServers");d.body->addWidget(list,1);
+            auto *status=remoteLabel("正在读取连接…");d.body->addWidget(status);
+            auto *bar=new QHBoxLayout;d.pinActions(bar);
+            auto *back=control("返回");remoteHeader(d,back,"已保存的连接");
+            auto *test=remoteButton(bar,"测试","remoteTest"),
+                 *del=remoteButton(bar,"移除","remoteRemove"),*edit=remoteButton(bar,"编辑","remoteEdit"),
+                 *add=remoteButton(bar,manage?"加入远程存储":"存储设置","remoteManage",manage);
+            auto *browseButton=remoteButton(bar,"打开文件夹","remoteBrowse",true);
+            browseButton->setVisible(!manage);browseButton->setEnabled(false);
+            if(!manage){del->hide();edit->hide();}
+            add->setEnabled(true);del->setEnabled(false);edit->setEnabled(false);test->setEnabled(false);
+            connect(back,&QPushButton::clicked,&d,&QDialog::reject);
+            QString op;QJsonObject selected;QJsonArray profiles,protocols;
+            auto leave=[&](QString action){op=action;int i=list->currentRow();selected=(i>=0&&i<profiles.size())?profiles.at(i).toObject():QJsonObject{};d.accept();};
+            connect(add,&QPushButton::clicked,&d,[&]{leave("manage");});
+            connect(edit,&QPushButton::clicked,&d,[&]{leave("edit");});
+            connect(del,&QPushButton::clicked,&d,[&]{leave("remove");});
+            connect(list,&QListWidget::currentRowChanged,&d,[&](int i){
+                edit->setEnabled(i>=0);del->setEnabled(i>=0);
+                test->setEnabled(i>=0&&list->item(i)->data(Qt::UserRole+1).toBool());
+                if(i>=0)status->setText(list->item(i)->data(Qt::UserRole).toString());
+            });
+            auto updateBrowse=[&]{
+                const auto *item=list->currentItem();
+                const auto state=item?item->data(Qt::UserRole+2).toString():QString();
+                browseButton->setEnabled(!manage&&item&&(state=="available"||
+                    (state=="pending"&&!item->data(Qt::UserRole+3).toBool())));
+            };
+            connect(list,&QListWidget::currentRowChanged,&d,[&](int current){
+                for(int i=0;i<list->count();++i)if(auto *row=list->itemWidget(list->item(i))){
+                    row->setProperty("chosen",i==current);row->style()->unpolish(row);row->style()->polish(row);
+                }
+                updateBrowse();
+            });
+            connect(browseButton,&QPushButton::clicked,&d,[&]{leave("browse");});
+            auto mark=[&](int i,const QString &label,const QString &detail,const QColor &color){
+                auto *item=list->item(i);auto o=profiles.at(i).toObject();
+                item->setData(Qt::AccessibleTextRole,o["name"].toString()+" · "+protocolTitle(o["protocol"].toString())+" · "+label);
+                item->setData(Qt::UserRole+4,label);
+                item->setData(Qt::UserRole,detail);
+                auto *row=list->itemWidget(item);
+                if(!row){
+                    row=new QFrame;row->setObjectName("remoteRow");
+                    row->setAttribute(Qt::WA_TransparentForMouseEvents);
+                    auto *line=new QHBoxLayout(row);line->setContentsMargins(18,7,18,7);
+                    auto *copy=new QVBoxLayout;copy->setSpacing(2);line->addLayout(copy,1);
+                    auto *title=remoteLabel();title->setWordWrap(false);title->setObjectName("remoteItemTitle");
+                    auto *meta=remoteLabel();meta->setWordWrap(false);meta->setObjectName("remoteItemSubtitle");
+                    auto *badge=remoteLabel();badge->setWordWrap(false);badge->setObjectName("remoteItemStatus");
+                    copy->addWidget(title);copy->addWidget(meta);line->addWidget(badge);
+                    list->setItemWidget(item,row);
+                }
+                auto *title=row->findChild<QLabel*>("remoteItemTitle");
+                auto *meta=row->findChild<QLabel*>("remoteItemSubtitle");
+                const auto titleText=o["name"].toString();
+                const auto metaText=protocolTitle(o["protocol"].toString())+"  ·  "+o["directory"].toString("/");
+                const int textWidth=qMax(100,list->viewport()->width()-264);
+                title->setText(title->fontMetrics().elidedText(titleText,Qt::ElideRight,textWidth));
+                meta->setText(meta->fontMetrics().elidedText(metaText,Qt::ElideMiddle,textWidth));
+                item->setToolTip(titleText+"\n"+metaText+"\n"+detail);
+                auto *badge=row->findChild<QLabel*>("remoteItemStatus");
+                badge->setText("● "+label);badge->setStyleSheet("color:"+color.name());
+                if(list->currentRow()==i)status->setText(detail);
+                updateBrowse();
+            };
+            QList<int> queue;
+            QHash<int,quint64> awaiting;
+            auto profileId=[&](int row){return profiles.at(row).toObject()["id"].toString();};
+            auto showProbe=[&](int row,const RemoteProbe &probe,bool cached=false){
+                const auto green=probe.state=="available",yellow=probe.state=="degraded";
+                list->item(row)->setData(Qt::UserRole+3,false);
+                list->item(row)->setData(Qt::UserRole+2,probe.state);
+                mark(row,(cached?QString("上次："):QString())+(green?"可用":yellow?"读写异常":"不可用"),
+                    green?"起始目录读写通过。":probe.reason+"（点选重试）",
+                    green?QColor("#27a567"):yellow?QColor("#cc8b12"):QColor("#e05050"));
+            };
+            auto check=[&](int i,bool first){
+                if(!profiles.at(i).toObject()["supported"].toBool(true)||awaiting.contains(i))return;
+                if(first){list->item(i)->setData(Qt::UserRole+3,true);queue.removeAll(i);queue.prepend(i);}else if(!queue.contains(i))queue.append(i);
+                list->item(i)->setData(Qt::UserRole+2,"pending");
+                mark(i,"待检查","即将验证远程目录的读写能力。",QColor("#88939f"));
+            };
+            auto pump=[&]{
+                for(auto it=awaiting.begin();it!=awaiting.end();){
+                    const auto probe=remoteProbes.value(profileId(it.key()));
+                    if(!remoteInFlight.contains(profileId(it.key()))&&probe.version>=it.value()){
+                        showProbe(it.key(),probe);it=awaiting.erase(it);
+                    }else if(!remoteInFlight.contains(profileId(it.key()))){
+                        const int row=it.key();it=awaiting.erase(it);check(row,true);
+                    }else ++it;
+                }
+                while(!queue.isEmpty()){
+                    const int row=queue.first();const auto key=profileId(row);
+                    if(!remoteInFlight.contains(key)&&remoteInFlight.size()>=3)break;
+                    queue.removeFirst();
+                    mark(row,"检查中","正在验证连接和读写，可继续操作。",QColor("#88939f"));
+                    if(remoteInFlight.contains(key)){awaiting[row]=remoteProbes.value(key).version+1;continue;}
+                    const quint64 version=++remoteProbeVersion;
+                    awaiting[row]=version;remoteInFlight.insert(key);
+                    request(this,"remote-probe",{{"server",key}},[this,key,version](QJsonObject r){
+                        const auto status=r["status"].toString();
+                        const QString state=status=="green"?"available":status=="yellow"?"degraded":"unavailable";
+                        const auto reason=r["message"].toString(r["error"].toString("未收到有效的读写检测结果，临时探测文件的清理状态未知"));
+                        if(!remoteInvalidated.remove(key))remoteProbes[key]={state,reason,version};
+                        remoteInFlight.remove(key);
+                        if(remoteProbeUpdated)remoteProbeUpdated();
+                    });
+                }
+            };
+            remoteProbeUpdated=[&d,&pump]{QTimer::singleShot(0,&d,[&d,&pump]{if(d.isVisible())pump();});};
+            connect(test,&QPushButton::clicked,&d,[&]{int i=list->currentRow();if(i>=0){check(i,true);pump();}});
+            connect(list,&QListWidget::itemClicked,&d,[&](QListWidgetItem *i){
+                if(!i->data(Qt::UserRole+1).toBool())return;
+                const auto state=i->data(Qt::UserRole+2).toString();
+                if(state=="degraded"||state=="unavailable"){check(list->row(i),true);pump();}
+            });
+            request(&d,"remote-list",{},[&](QJsonObject r){
+                if(r.contains("error")||!r["servers"].isArray()){status->setText(r["error"].toString("读取存储列表失败"));return;}
+                profiles=r["servers"].toArray();protocols=r["protocols"].toArray();
+                if(!protocols.isEmpty())remoteProtocolMetadata=protocols;
+                add->setEnabled(true);
+                status->setText(profiles.isEmpty()?(manage?"尚未加入远程存储。":"尚未加入远程存储，请前往设置添加。"):
+                    (manage?"选择一项即可编辑或移除。":"点选远程存储以浏览文件夹。"));
+                for(int i=0;i<profiles.size();i++){
+                    auto o=profiles.at(i).toObject();auto *item=new QListWidgetItem(list);
+                    item->setSizeHint(QSize(0,owner->height()<850?88:127));bool supported=o["supported"].toBool(true);
+                    item->setData(Qt::UserRole+1,supported);
+                    if(supported){
+                        const auto old=remoteProbes.value(profileId(i));
+                        if(!manage||profileId(i)==testNewId||remoteInFlight.contains(profileId(i)))check(i,false);
+                        else if(old.version)showProbe(i,old,true);
+                        else mark(i,"未测试","选中后点测试，验证此位置能否读写。",QColor("#88939f"));
+                    }
+                    else mark(i,"不可用","本机缺少此协议的支持。",QColor("#e05050"));
+                }
+                if(manage&&!testNewId.isEmpty())for(int i=0;i<profiles.size();++i)if(profileId(i)==testNewId){list->setCurrentRow(i);break;}
+                testNewId.clear();pump();
+            });
+            const int decision=d.exec();
+            remoteProbeUpdated={};
+            if(decision!=QDialog::Accepted){if(sharing&&manage){manage=false;continue;}return;}
+            // Running probes are detached from dialog lifetime; bounded and deduplicated across re-entry.
+            if(op=="manage"){if(!manage){manage=true;continue;}
+                editRemote({},protocols,&testNewId);continue;}
+            if(op=="edit"){
+                if(editRemote(selected,protocols)){
+                    const auto id=selected["id"].toString();
+                    remoteProbes.remove(id);
+                    if(remoteInFlight.contains(id))remoteInvalidated.insert(id);
+                }
+                continue;
+            }
+            if(op=="remove"){
+                CardDialog confirm(owner,"移除远程存储？",850);remoteCard(confirm,"remove");
+                auto *note=remoteLabel("仅移除本机保存的连接，不会删除远程文件。\n"+selected["name"].toString());
+                confirm.body->addWidget(note);auto *actions=new QHBoxLayout;confirm.pinActions(actions);
+                auto *no=remoteButton(actions,"取消","remoteCancel"),*yes=remoteButton(actions,"移除","remoteDeleteConfirm");
+                connect(no,&QPushButton::clicked,&confirm,&QDialog::reject);
+                connect(yes,&QPushButton::clicked,&confirm,[&]{
+                    yes->setEnabled(false);no->setEnabled(false);
+                    request(&confirm,"remote-delete",{{"server",selected["id"]}},[&](QJsonObject r){
+                        if(!r.contains("error")){confirm.accept();return;}
+                        note->setText(r["error"].toString());no->setEnabled(true);yes->setEnabled(true);});
+                });
+                if(confirm.exec()==QDialog::Accepted){
+                    const auto id=selected["id"].toString();remoteProbes.remove(id);
+                    if(remoteInFlight.contains(id))remoteInvalidated.insert(id);
+                }
+                continue;
+            }
+            if(op=="browse"){QString shown;if(!pickRemoteFolder(selected,data,shown))continue;
+                remoteOrigin=selected["name"].toString()+" · "+selected["directory"].toString("/");if(!remoteOrigin.endsWith('/'))remoteOrigin+='/';
+                QString message="目的地："+shown;
+                auto protocol=selected["protocol"].toString();
+                if(protocol=="ftp"||protocol=="ftps")message+="\n将在所选目录内新建 DigiBack 批次文件夹。";
+                launch("remote-send","发送到远程存储","开始发送",message,data);return;}
+        }
+    }

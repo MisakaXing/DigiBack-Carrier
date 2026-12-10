@@ -10,6 +10,9 @@ STATUS_QUERY = "rv 0 leap,stratum,peer,reftime,clock,offset"
 MAX_REFERENCE_AGE = 1800  # Covers the default ntpd maximum poll interval.
 
 
+TIME_OFF = Path("/etc/phaseone/network-time.disabled")
+
+
 def command(*args):
     return subprocess.run(args, check=True, text=True, capture_output=True, timeout=5).stdout
 
@@ -18,6 +21,13 @@ def station_connected():
     connections = command("nmcli", "-t", "-f", "UUID,TYPE", "connection", "show", "--active")
     for line in connections.splitlines():
         uuid, _, kind = line.partition(":")
+        if kind in ("802-3-ethernet", "ethernet"):
+            # A local/shared Ethernet link alone is not evidence of upstream time.
+            for version in ("ipv4", "ipv6"):
+                method = command("nmcli", "-g", version + ".method", "connection", "show", "uuid", uuid).strip()
+                if method in ("auto", "manual", "dhcp"):
+                    return True
+            continue
         if kind not in ("802-11-wireless", "wifi"):
             continue
         mode = command("nmcli", "-g", "802-11-wireless.mode", "connection", "show", "uuid", uuid).strip()
@@ -53,13 +63,15 @@ def synchronize(wait_seconds=180):
     deadline = time.monotonic() + wait_seconds
     while True:
         try:
-            if not station_connected():
+            if TIME_OFF.exists() or not station_connected():
                 return False
             synced = ntp_synchronized(command("ntpq", "-n", "-c", STATUS_QUERY))
         except (OSError, subprocess.SubprocessError):
             synced = False
         if synced:
             rtc = rk809_rtc()
+            if TIME_OFF.exists():
+                return False
             command("hwclock", "--systohc", "--utc", "--rtc", str(rtc))
             print(f"NTP synchronized Linux time saved to {rtc}", flush=True)
             return True

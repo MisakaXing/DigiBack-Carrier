@@ -2,6 +2,7 @@
 
 #include "display_paths.h"
 #include "operation_feedback.h"
+#include "settings_transition.h"
 
 
 #include <QDateTime>
@@ -169,8 +170,8 @@ class DiagnosticHistory final : public TouchSettings::CardDialog {
         if(!item||!reports->isEnabled()||helper.state()!=QProcess::NotRunning)return;
         const auto entry=item->data(Qt::UserRole).toJsonObject();
         selected=entry;report={};expanded.clear();
-        pages->setCurrentWidget(detail);
         detail->clear();
+        TouchSettings::switchPage(pages,detail);
         back->show();
         listing=false;
         run({"read-report",entry["medium"].toString(),entry["name"].toString()});
@@ -306,7 +307,7 @@ public:
         footer->addWidget(close,1);
         body->addLayout(footer);
         connect(back,&QPushButton::clicked,this,[this]{
-            pages->setCurrentWidget(reports);
+            TouchSettings::switchPage(pages,reports);
             back->hide();
             listing=true;
             run({"list-reports"});

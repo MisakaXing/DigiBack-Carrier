@@ -115,7 +115,21 @@ static void checkBatteryRuntimeEstimate(){
     reading=battery.update(80,8,true,false,108'000);
     check(reading.flow==BatteryFlow::Charging&&!reading.minutes,"one large spike cannot bypass charging warmup");
     BatteryRuntime charge;
-    for(int i=0;i<=10;++i)reading=charge.update(80,5,true,false,i*2000);
+    check(!charge.update(80,12,true,false,0).minutes,"plug-in spike does not yield a charge ETA");
+    check(!charge.update(80,5,true,false,2000).minutes,"two paired reads do not yield an ETA");
+    check(!charge.update(80,5,true,false,2000).minutes,"duplicate delivery is not a third read");
+    check(charge.update(80,5,true,false,4000).minutes==60,"three paired reads at 2 s cadence seed a median ETA");
+    BatteryRuntime slowCharge;
+    check(!slowCharge.update(80,5,true,false,0).minutes,"cold charging waits for samples");
+    check(!slowCharge.update(80,5,true,false,5000).minutes,"saving cadence still needs three samples");
+    check(slowCharge.update(80,5,true,false,10000).minutes==60,"5 s cadence reports after 10 s");
+    BatteryRuntime gapCharge;
+    check(!gapCharge.update(80,5,true,false,0).minutes,"start first estimate");
+    check(!gapCharge.update(-1,5,true,false,2000).minutes,"missing SOC does not count");
+    check(!gapCharge.update(80,std::nullopt,true,false,4000).minutes,"missing power does not count");
+    check(!gapCharge.update(80,5,true,false,6000).minutes,"only two valid pairs despite dropouts");
+    check(gapCharge.update(80,5,true,false,8000).minutes==60,"short dropouts do not restart the warmup");
+    for(int i=3;i<=10;++i)reading=charge.update(80,5,true,false,i*2000);
     check(reading.minutes==60,"charging estimates use remaining energy");
     for(int i=1;i<=4;++i)
         check(charge.update(80,std::nullopt,true,false,20000+i*2000).minutes==60,"four partial readings retain ETA");
@@ -231,6 +245,7 @@ static void checkAlbumExif(){
     const auto photo=snapshotPixel(viewer.grab().toImage(),sample);
     touchTap(&viewer,viewer.rect().center());
     touchTap(&viewer,details->geometry().center());
+    checkEventually([&]{return sheet->isVisible()&&sheet->geometry().right()==viewer.width()-1;},"EXIF drawer reached its visible endpoint");
     const auto overlay=viewer.grab().toImage();
     const auto dimmed=snapshotPixel(overlay,sample),panel=snapshotPixel(overlay,{viewer.width()-10,viewer.height()-10});
     check(sheet->isVisible()&&photo.red()>240&&dimmed.red()>130&&dimmed.red()<photo.red()&&
@@ -241,13 +256,13 @@ static void checkAlbumExif(){
                     "details update to the newly displayed JPEG without EXIF");
     check(label->text().contains("plain.jpg")&&!label->text().contains("IQ-260"),"old EXIF never follows a new file");
     albumKey(&viewer,Qt::Key_Escape);
-    check(!sheet->isVisible()&&details->isVisible(),"Escape closes the sheet before leaving playback");
+    checkEventually([&]{return !sheet->isVisible()&&details->isVisible();},"Escape closes the sheet before leaving playback");
     viewer.resize(320,600);
     touchTap(&viewer,details->geometry().center());
     check(sheet->isVisible()&&sheet->width()<viewer.width()&&close->isVisibleTo(sheet)&&
           close->height()*viewer.devicePixelRatioF()>=138,"narrow portrait keeps photo visible and a large close target");
     touchTap(close,close->rect().center());
-    check(!sheet->isVisible(),"touching Close dismisses the sheet");
+    checkEventually([&]{return !sheet->isVisible();},"touching Close dismisses the sheet");
 
     const qreal dpr=viewer.devicePixelRatioF();
     viewer.resize(qRound(1920/dpr),qRound(1080/dpr));
@@ -720,7 +735,7 @@ static void checkAlbumMetadataTheme(QWidget *root,AlbumPhoto *album){
     auto *viewport=sheet->findChild<QScrollArea *>()->viewport();
     albumKey(album,Qt::Key_I);
     QApplication::processEvents();
-    check(sheet->isVisible()&&!label->text().isEmpty(),"open the real Shell metadata sheet");
+    checkEventually([&]{return sheet->isVisible()&&sheet->geometry().right()==album->width()-1&&!label->text().isEmpty();},"open the real Shell metadata sheet");
 
     // QScrollArea normally stretches the label; expose the viewport below it as well.
     const int maxHeight=label->maximumHeight();
@@ -838,10 +853,10 @@ static void checkWindowAlbumTouch(QWidget *root,AlbumPhoto *album,QListView *lis
     check(album->isVisible()&&back->isVisible()&&!back->isDown()&&album->targetId()==id,
           "pinch from Back followed by cancellation neither activates Back nor toggles chrome");
     tap(point(details->geometry().center()));
-    check(sheet->isVisible(),"a single Details tap still activates its control");
+    checkEventually([&]{return sheet->isVisible()&&sheet->geometry().right()==album->width()-1;},"a single Details tap still activates its control");
     auto *close=sheet->findChild<QPushButton *>("albumDetailsClose");
     tap(close->mapTo(root,close->rect().center()));
-    check(!sheet->isVisible(),"details keeps its own close control");
+    checkEventually([&]{return !sheet->isVisible();},"details keeps its own close control");
     tap(c);tap(c);
     check(snapshotPixel(shot(),bar)!=Qt::black&&back->isVisible(),"a nearby double tap zooms with the original chrome state");
     tap(c);
@@ -1217,6 +1232,7 @@ static void checkAlbumShell(QWidget *root,const QTemporaryDir &photos,bool windo
     auto *back=album->findChild<QPushButton *>("albumBack");
     auto *details=album->findChild<QPushButton *>("albumDetails");
     auto *sheet=album->findChild<QWidget *>("albumDetailsSheet");
+    checkEventually([&]{return back->isVisible()&&back->y()==0;},"chrome settles before sampling hit geometry");
     const auto backGeometry=back->geometry();
     const auto chromeInk=[&]{
         const auto icon=back->icon().pixmap(back->iconSize()).toImage();
@@ -1229,6 +1245,7 @@ static void checkAlbumShell(QWidget *root,const QTemporaryDir &photos,bool windo
         return ink;
     };
     touchTap(album,details->geometry().center());
+    checkEventually([&]{return sheet->isVisible()&&sheet->geometry().right()==album->width()-1;},"theme sample uses settled EXIF drawer");
     for(const bool light:{true,false}){
         setLight(light);
         const AlbumTheme theme{light};
@@ -1323,7 +1340,7 @@ check(pairedRaw.open(QIODevice::WriteOnly),"write paired IIQ fixture");pairedRaw
 TouchShellControls c{};
 const bool updateUiTest=app.arguments().contains("--update-ui");
 const bool settingsCapsulesTest=app.arguments().contains("--settings-capsules");
-if(settingsCapsulesTest){
+if(settingsCapsulesTest||qEnvironmentVariableIntValue("PHASEONE_TEST_COLD_SIDEBAR")>0){
     prefs.setValue("lightTheme",app.arguments().contains("--light"));
     prefs.sync();
 }
@@ -1572,9 +1589,18 @@ check(settingsFixture.open(QIODevice::WriteOnly),"settings fixture");
 settingsFixture.write(R"PY(import json, sys
 from pathlib import Path
 command = sys.argv[1]
-request = sys.stdin.read() if command in ("wifi-connect", "wifi-radio", "hotspot-start", "hotspot-save", "set-time") else ""
+request = sys.stdin.read() if command in ("wifi-connect", "wifi-radio", "hotspot-start", "hotspot-save", "set-time", "auto-time-set") else ""
 if request:
     Path(__file__).with_name("settings-input").write_text(command + " " + request)
+if command in ("auto-time-status", "auto-time-set"):
+    mode = Path(__file__).with_name("network-time-off")
+    if command == "auto-time-set":
+        if json.loads(request)["enabled"]:
+            mode.unlink(missing_ok=True)
+        else:
+            mode.touch()
+    print(json.dumps({"enabled": not mode.exists()}))
+    sys.exit(0)
 if command == "set-time":
     value = json.loads(request)["unix_seconds"]
     assert type(value) is int
@@ -1666,11 +1692,9 @@ from pathlib import Path
 if sys.argv[1] == "delete":
     Path(__file__).with_name("album-delete-request").write_text(sys.stdin.read())
     print(json.dumps({"files": 2}))
-elif sys.argv[1] == "ftp-save":
-    payload = sys.stdin.read()
-    time.sleep(.4)
-    Path(__file__).with_name("ftp-config-request").write_text(payload)
-    print("{}" if not payload else json.dumps({"saved":True}))
+elif sys.argv[1] == "remote-list":
+    sys.stdin.read()
+    print(json.dumps({"servers": [], "protocols": [{"id":"webdav","supported":True}]}))
 elif sys.argv[1] == "smart":
     sys.stdin.read()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -1815,6 +1839,41 @@ if(updateUiTest){
     updateNativeOwner.show();
 }
 if(batteryProtectionTest.isEmpty())root->show();
+const int coldSidebar=qEnvironmentVariableIntValue("PHASEONE_TEST_COLD_SIDEBAR");
+if(coldSidebar>0){
+    wait(5);
+    check(root->property("lightTheme").toBool()==app.arguments().contains("--light"),"cold sidebar fixture theme");
+    auto *settings=root->findChild<QWidget*>("settingsNav");
+    check(settings,"sidebar constructed");
+    const auto rows=settings->findChildren<QPushButton*>("moduleEntry",Qt::FindDirectChildrenOnly);
+    check(coldSidebar<=rows.size(),"valid sidebar row fixture");
+    auto *row=rows[coldSidebar-1];
+    auto *settingsPage=settings;
+    while(settingsPage&&settingsPage->property("role")!="settings")settingsPage=settingsPage->parentWidget();
+    check(settingsPage,"settings page found");
+    int clicks=0;QObject::connect(row,&QPushButton::clicked,root,[&]{++clicks;});
+    for(auto *sc:root->findChildren<QShortcut*>())
+        if(sc->key()==QKeySequence("Ctrl+Down"))QMetaObject::invokeMethod(sc,"activated");
+    checkEventually([&]{return settingsPage->isVisible()&&settingsPage->y()<0&&settingsPage->y()>-50;},
+                    "opening settings reaches a visible stable sidebar row",170);
+    const QPoint global=root->mapToGlobal(row->mapTo(settingsPage,row->rect().center()));
+    auto *native=root->windowHandle();
+    check(native,"native dispatch surface");
+    for(auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}){
+        const auto pos=native->mapFromGlobal(global);
+        QMouseEvent event(type,pos,global,Qt::LeftButton,type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(native,&event);
+        if(type==QEvent::MouseButtonPress)
+            check(root->property("currentPage")=="settings","opening press hands off Settings before the release");
+    }
+    checkEventually([&]{return clicks==1&&row->isChecked()&&root->property("currentPage")=="settings";},
+                    "first native sidebar press selects exactly once");
+    qInfo()<<"cold opening sidebar native press passed"<<row->accessibleName();
+    // Let fixture subprocess completion dispatch before destroying the shell.
+    wait(350);
+    check(clicks==1&&row->isChecked(),"no duplicate activation after the first tap");
+    delete root;return 0;
+}
  wait(100);check(root->cursor().shape()==Qt::BlankCursor,"cursor hidden");
   if(albumOnly||albumTouch||gpuSweep){
      checkAlbumShell(root,photos,albumTouch,gpuSweep);
@@ -1831,6 +1890,23 @@ if(settingsCapsulesTest){
         if(sc->key()==QKeySequence("Ctrl+Down"))QMetaObject::invokeMethod(sc,"activated");
     checkEventually([&]{return root->property("currentPage")=="settings";},"open settings");
     wait(380);
+    auto *system=namedButton("系统");
+    check(system,"find System settings category");
+    system->click();
+    wait(330);
+    auto *date=namedButton("日期与时间     ›");
+    check(date,"open Date and Time");
+    date->click();
+    auto *autoTime=root->findChild<QCheckBox*>("networkTimeSync");
+    checkEventually([&]{return autoTime&&autoTime->isVisible()&&autoTime->isEnabled()&&autoTime->isChecked();},
+                    "automatic time sync defaults on after helper readback");
+    autoTime->click();
+    checkEventually([&]{return autoTime->isEnabled()&&!autoTime->isChecked()&&QFileInfo::exists(photos.filePath("network-time-off"));},
+                    "user can turn automatic time off");
+    check(namedButton("手动设置时间"),"manual date entry remains available");
+    autoTime->click();
+    checkEventually([&]{return autoTime->isEnabled()&&autoTime->isChecked()&&!QFileInfo::exists(photos.filePath("network-time-off"));},
+                    "user can re-enable automatic time");
     auto *camera=namedButton("相机");
     check(camera,"find Camera settings category");
     touchTap(camera,camera->rect().center());
@@ -1861,7 +1937,9 @@ if(settingsCapsulesTest){
     touchTap(viewport,backAndIso->mapTo(viewport,backAndIso->rect().center()));
     checkEventually([&]{return quick->isVisible();},"unique advanced back controls still open");
     const auto escape=[&]{QKeyEvent evt(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(root,&evt);};
-    escape();escape();
+    escape();
+    checkEventually([&]{return !quick->isVisible();},"capsule visibly closes before returning from settings");
+    escape();
     checkEventually([&]{return root->property("currentPage")=="home";},"return to home");
     auto *work=namedButton("待拍摄");
     check(work,"home work capsule remains available");
@@ -1972,13 +2050,14 @@ if(batteryRuntimeTest){
         if(candidate->accessibleName()=="电池")capsule=candidate;
     check(capsule,"find home battery capsule");
     const auto labelIs=[&](const QString &label){return capsule->accessibleDescription().endsWith(" · "+label);};
-    checkEventually([&]{return labelIs("约 30 分钟充满");},"show the initial ten-minute charge estimate",26000);
+    checkEventually([&]{return labelIs("约 30 分钟充满");},"show initial charge ETA without the former 20 s warmup",13000);
     const auto netPower=photos.filePath("battery-net-power-milliwatts");
     writeTemperatureFile(netPower,"8000");
-    checkEventually([&]{return labelIs("约 1 小时充满");},"large charging power change refreshes on the next sample");
+    wait(2400);
+    check(labelIs("约 30 分钟充满"),"a one-sample charging power change does not rewrite the estimate");
     writeTemperatureFile(netPower,"9000");
-    wait(4500);
-    check(labelIs("约 1 小时充满"),"ordinary charging fluctuations keep the visible estimate stable");
+    wait(2400);
+    check(labelIs("约 30 分钟充满"),"ordinary charging fluctuations keep the visible estimate stable");
     writeTemperatureFile(netPower,"120");
     checkEventually([&]{return capsule->accessibleDescription()=="72% 电池 · 外部供电";},
                     "near-zero power shows the outlet and hides the time row");
@@ -2609,7 +2688,7 @@ rejectArming=false;armFailed=false;key(mode,Qt::Key_Right);work->click();
 int applies=0;QObject::connect(c.setIso,&QPushButton::clicked,[&]{++applies;});
 QKeyEvent next(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier);QApplication::sendEvent(wheel,&next);
 check(c.iso->currentData().toInt()==100&&applies==1,"wheel updates camera once");wait(180);
- root->grab().save(snapshotPath("phaseone-camera-wheel.png"));click("后背");check(!root->findChild<QWidget*>("quickPanel")->isVisible(),"capsule dismisses");
+ root->grab().save(snapshotPath("phaseone-camera-wheel.png"));click("后背");checkEventually([&]{return !root->findChild<QWidget*>("quickPanel")->isVisible();},"capsule dismisses");
 for(auto *b:root->findChildren<QPushButton*>())check(b->text()!="⌄ 设置"&&b->text()!="⌃ 相册","unexpected home navigation buttons");
 c.devices->addItem("LightPhase",QJsonObject{{"model","LightPhase"},{"recognized",true},{"supported",true}});
 checkEventually([&]{return backCapsule->accessibleDescription().startsWith("LightPhase\n");},"full LightPhase model name");
@@ -2977,32 +3056,7 @@ tapSetting(wifiToggle);respondMode(true);
 checkEventually([&]{return !hotspotActive()&&wifiToggle->isChecked()&&hasSettingsText("未连接")&&hasSettingsText("未开启");},
                 "turning on Wi-Fi switches off the hotspot");
 
-check(settingButton("添加 FTP 服务器")!=nullptr,"FTP server settings are in the wireless section");
-QTimer::singleShot(0,root,[&]{
-    auto *dialog=QApplication::activeModalWidget();
-    check(dialog&&dialog->windowTitle()=="添加 FTP 服务器","FTP opens the touch form");
-    const auto fields=dialog->findChildren<QLineEdit*>();
-    check(fields.size()==6,"FTP form exposes the editable fields");
-    fields[0]->setText("Studio");
-    fields[1]->setText("192.0.2.");
-    tapSetting(fields[1]);
-    fields[1]->end(false);
-    QPushButton *save=nullptr;
-    for(auto *control:dialog->findChildren<QPushButton*>()){
-        if(control->text()=="1"){
-            auto *viewport=settingsViewport(control);
-            static_cast<QScrollArea*>(viewport->parentWidget())->ensureWidgetVisible(control);
-            tapSetting(control);
-        }
-        if(control->text()=="保存服务器")save=control;
-    }
-    check(fields[1]->text()=="192.0.2.1"&&fields[0]->text()=="Studio","touch keypad retains the chosen field");
-    check(save&&save->isEnabled(),"valid FTP values enable saving");
-    save->click();
-    check(!save->isEnabled()&&fixtureContents("ftp-config-request").isEmpty(),"FTP save starts without blocking for the helper");
-});
-settingButton("添加 FTP 服务器")->click();
-check(fixtureContents("ftp-config-request").contains("192.0.2.1"),"FTP form sends edited values");
+check(!settingButton("添加 FTP 服务器"),"the old Wireless FTP form is not duplicated");
 auto *wifiList=settings->findChild<QListWidget*>("wirelessNetworks");
 checkEventually([&]{return wifiList&&wifiList->count()==2;},"nearby networks are scanned automatically and include visible saved networks");
 check(wifiList->isVisible(),"scanned Wi-Fi list is visible");
@@ -3048,6 +3102,8 @@ for(auto *button:settings->findChildren<QPushButton*>())
 check(fixtureContents("settings-input").startsWith("wifi-connect {")&&fixtureContents("settings-input").contains("Fixture Wi-Fi"),"wifi selection passes configuration to the service");
  check(root->grab().save(snapshotPath("phaseone-settings-wireless-1920.png")),"wireless settings screenshot");
 settingButton("存储")->click();
+check(settingButton("加入远程存储")!=nullptr,"remote storage has one Settings entry, under Storage");
+
 for(auto *button:settings->findChildren<QPushButton*>())
     check(!button->text().contains("存储位置与 USB 访问"),
           "storage settings does not duplicate the homepage storage/USB action");
@@ -3398,7 +3454,7 @@ QApplication::sendEvent(album,&zoomAlbum);
  check(albumInfo->isVisible()&&albumInfo->text().contains("developed.jpg")&&albumInfo->text().contains("无 JPEG EXIF"),
        "the album sheet shows the displayed JPEG name and its lack of EXIF");
  albumKey(album,Qt::Key_Escape);
- check(album->isVisible()&&!albumInfo->isVisible(),"Escape closes details and keeps the viewer open");
+ checkEventually([&]{return album->isVisible()&&!albumInfo->isVisible();},"Escape closes details and keeps the viewer open");
  touchTap(album,albumBack->geometry().center());
 touchSwipe(list->viewport(),QPoint(145,90),105);
 checkEventually([&]{return root->property("currentPage")=="home";},"downward touch from gallery grid returns home");

@@ -1,8 +1,9 @@
 [Unit]
-Description=Save Wi-Fi network time to the DigiBack Carrier RTC
+Description=Save synchronized network time to the DigiBack Carrier RTC
 Wants=ntpsec.service
 After=NetworkManager.service ntpsec.service phaseone-update-recover.service
 RequiresMountsFor=/userdata/phaseone
+ConditionPathExists=!/etc/phaseone/network-time.disabled
 ConditionPathExists=/userdata/phaseone/app/current/share/tools/wifi-time-sync.py
 
 [Service]

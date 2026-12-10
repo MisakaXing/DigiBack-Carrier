@@ -66,7 +66,7 @@ public:
         QScroller::grabGesture(scroll->viewport(),QScroller::TouchGesture);
 
         connect(navigation,&QPushButton::clicked,this,[this]{if(back)back();});
-        connect(details,&QPushButton::clicked,this,[this]{showDetails(!sheet->isVisible());});
+        connect(details,&QPushButton::clicked,this,[this]{showDetails(!sheetTarget);});
         connect(closeDetails,&QPushButton::clicked,this,[this]{showDetails(false);});
         connect(retry,&QPushButton::clicked,this,[this]{retryTarget();});
         slide.setStartValue(0.);
@@ -78,7 +78,16 @@ public:
             if(targetDisplayed())upgradeThumbnail();
             startDecode();
         });
-        showControls(false);
+        for(auto *a:{&sheetMotion,&chromeMotion}){
+            a->setEasingCurve(QEasingCurve::OutCubic);
+            connect(a,&QVariantAnimation::valueChanged,this,[this,a](const QVariant &v){
+                if(a==&sheetMotion)sheetFraction=v.toReal();else chromeFraction=v.toReal();
+                placeOverlays(); refreshVisual();
+            });
+        }
+        connect(&sheetMotion,&QVariantAnimation::finished,this,[this]{if(!sheetTarget)sheet->hide();});
+        connect(&chromeMotion,&QVariantAnimation::finished,this,[this]{if(!controls){navigation->hide();details->hide();}});
+        showControls(false,false);
         sheet->hide();
         retry->hide();
         applyTheme();
@@ -113,8 +122,8 @@ public:
         failed.reset();
         retry->hide();
         if(!direction){
-            showDetails(false);
-            showControls(false);
+            showDetails(false,false);
+            showControls(false,false);
             cancelPointer();
             resetZoom();
         }
@@ -139,8 +148,8 @@ public:
         cancelPointer();
         resetZoom();
         failed.reset();
-        showDetails(false);
-        showControls(false);
+        showDetails(false,false);
+        showControls(false,false);
         retry->hide();
         updateInfo();
         refreshVisual();
@@ -163,6 +172,7 @@ protected:
         details->setGeometry(width()-w,0,w,hit);
         const int sheetWidth=qMin(520,width()-qMax(36,width()/8));
         sheet->setGeometry(width()-qMax(0,sheetWidth),0,qMax(0,sheetWidth),height());
+        placeOverlays();
         const int closeWidth=qMin(146,qMax(72,sheetWidth/3));
         closeDetails->setFixedSize(closeWidth,hit);
         const int retryWidth=qMin(460,width());
@@ -201,15 +211,15 @@ protected:
         paintChrome(painter);
     }
     void paintChrome(QPainter &painter)const{
-        if(controls){
+        if(chromeFraction>0){
             auto shade=AlbumTheme{TouchSettings::lightTheme(this)}.panel();
             QLinearGradient scrim(0,0,0,navigation->height()+12);
-            shade.setAlpha(245);scrim.setColorAt(0,shade);
-            shade.setAlpha(225);scrim.setColorAt(.58,shade);
+            shade.setAlpha(qRound(245*chromeFraction));scrim.setColorAt(0,shade);
+            shade.setAlpha(qRound(225*chromeFraction));scrim.setColorAt(.58,shade);
             shade.setAlpha(0);scrim.setColorAt(1,shade);
             painter.fillRect(QRect(0,0,width(),navigation->height()+12),scrim);
         }
-        if(sheet->isVisible())painter.fillRect(rect(),QColor(0,0,0,76));
+        if(sheetFraction>0)painter.fillRect(rect(),QColor(0,0,0,qRound(76*sheetFraction)));
     }
     bool event(QEvent *event)override{
         const auto type=event->type();
@@ -306,7 +316,7 @@ protected:
             break;
         }
         case Qt::Key_Space:tap();break;
-        case Qt::Key_I:showDetails(!sheet->isVisible());break;
+        case Qt::Key_I:showDetails(!sheetTarget);break;
         case Qt::Key_Escape:escape();break;
         case Qt::Key_R:retryTarget();break;
         default:QWidget::keyPressEvent(event);return;
@@ -378,7 +388,9 @@ private:
     AlbumCatalog::Photo target;
     Frame frame,incoming;
     std::optional<Request> pending,failed;
-    QVariantAnimation slide;
+    QVariantAnimation slide,sheetMotion,chromeMotion;
+    qreal sheetFraction=0,chromeFraction=0;
+    bool sheetTarget=false;
     quint64 generation=0;
     int workers=0,slideDirection=0;
     bool controls=false,mouseDown=false,touching=false;
@@ -527,17 +539,42 @@ private:
         }
         info->setText(lines.join('\n'));
     }
-    void showDetails(bool show){
-        sheet->setVisible(show&&!frame.image.pixels.isNull());
-        if(sheet->isVisible())sheet->raise();
-        setFocus();
-        refreshVisual();
+    void placeOverlays(){
+        sheet->move(width()-qRound(sheet->width()*sheetFraction),0);
+        const int y=qRound((chromeFraction-1)*qMin(14,navigation->height()/4));
+        navigation->move(0,y);details->move(width()-details->width(),y);
     }
-    void showControls(bool show){
+    bool animateOverlay(QVariantAnimation &motion,qreal at,bool show,bool animate){
+        motion.stop();
+        if(!animate||!isVisible()||frame.image.pixels.isNull()||qFuzzyIsNull(at-int(show)))return false;
+        {
+            QSignalBlocker quiet(&motion);
+            motion.setDuration(qMax(35,qRound(TouchMotion::duration(125,68)*qAbs(qreal(show)-at))));
+            motion.setStartValue(at);
+            motion.setEndValue(qreal(show));
+            motion.setCurrentTime(0);
+        }
+        motion.start();
+        return true;
+    }
+    void showDetails(bool show,bool animate=true){
+        const bool next=show&&!frame.image.pixels.isNull();
+        if(animate&&sheetTarget==next&&sheetMotion.state()==QAbstractAnimation::Running)return;
+        sheetTarget=next;
+        if(next){sheet->show();sheet->raise();}
+        if(!animateOverlay(sheetMotion,sheetFraction,next,animate)){
+            sheetFraction=next;sheet->setVisible(next);placeOverlays();
+        }
+        setFocus();refreshVisual();
+    }
+    void showControls(bool show,bool animate=true){
+        if(animate&&controls==show&&chromeMotion.state()==QAbstractAnimation::Running)return;
         if(!show&&(navigation->hasFocus()||details->hasFocus()))setFocus();
         controls=show;
-        navigation->setVisible(show);
-        details->setVisible(show);
+        if(show){navigation->show();details->show();}
+        if(!animateOverlay(chromeMotion,chromeFraction,show,animate)){
+            chromeFraction=show;navigation->setVisible(show);details->setVisible(show);placeOverlays();
+        }
         refreshVisual();
     }
     QSizeF fitted(const Frame &photo)const{

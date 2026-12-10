@@ -4,6 +4,7 @@
 #include "option_wheel.h"
 #include "settings_widgets.h"
 #include "touch_action.h"
+#include "settings_list.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
@@ -15,7 +16,7 @@ class AlbumShare final : public QObject {
     QPointer<QDialog> download;
     QByteArray input;
     QWidget *owner;
-    QString action;
+    QString action,remoteOrigin;
     QJsonObject result;
     std::function<void()> filesChanged;
     bool jobRunning=false;
@@ -29,32 +30,41 @@ class AlbumShare final : public QObject {
         TouchSettings::sizeAction(button,100);
         return button;
     }
-    static void request(QWidget *context,const QString &action,const QJsonObject &data,
+    static QProcess *request(QObject *context,const QString &action,const QJsonObject &data,
                         std::function<void(QJsonObject)> completed){
-        auto *job=new QProcess(context);
+        auto *job=new QProcess(qApp);
+        const QPointer<QObject> lifetime(context);
         auto *deadline=new QTimer(job);
         deadline->setSingleShot(true);
-        const auto finish=[job,deadline,completed=std::move(completed)](QJsonObject result){
+        const auto finish=[job,deadline,lifetime,completed=std::move(completed)](QJsonObject result){
             if(job->property("requestComplete").toBool())return;
             job->setProperty("requestComplete",true);
             deadline->stop();
-            if(job->state()!=QProcess::NotRunning)job->kill();
-            job->deleteLater();
+            if(job->state()!=QProcess::NotRunning){
+                QObject::connect(job,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),job,&QObject::deleteLater);
+                job->kill();
+            }else job->deleteLater();
             if(result.isEmpty())result["error"]="共享服务返回异常";
-            completed(std::move(result));
+            if(lifetime)completed(std::move(result));
         };
-        QObject::connect(job,&QProcess::errorOccurred,context,[finish](QProcess::ProcessError error){
+        QObject::connect(job,&QProcess::errorOccurred,job,[finish](QProcess::ProcessError error){
             if(error==QProcess::FailedToStart)finish({{"error","共享服务暂不可用"}});
         });
-        QObject::connect(job,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),context,
-            [job,finish]{finish(QJsonDocument::fromJson(job->readAllStandardOutput()).object());});
-        QObject::connect(deadline,&QTimer::timeout,context,[finish]{
-            finish({{"error","FTP 设置操作超时，请重试"}});
+        QObject::connect(job,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),job,
+            [job,finish](int code,QProcess::ExitStatus status){
+                auto reply=QJsonDocument::fromJson(job->readAllStandardOutput()).object();
+                if((status!=QProcess::NormalExit||code!=0)&&!reply.contains("error"))
+                    reply={{"error","共享服务中断，请重试"}};
+                finish(std::move(reply));
+            });
+        QObject::connect(deadline,&QTimer::timeout,job,[finish,action]{
+            finish({{"error",action=="remote-probe"?"探测超时，临时探测文件的清理状态未知":"远程存储操作超时，请检查网络后重试"}});
         });
-        deadline->start(5000);
+        deadline->start(action=="remote-probe"?7000:action=="remote-browse"?15000:5000);
         job->start("python3",{tool(),action});
         job->write(QJsonDocument(data).toJson(QJsonDocument::Compact));
         job->closeWriteChannel();
+        return job;
     }
 public:
     static QPixmap qrImage(const QJsonArray &rows){
@@ -155,12 +165,21 @@ private:
         consume();
         jobRunning=false;
         if(download){auto *dialog=download.data();download.clear();dialog->accept();}
-        if(operation)
-            operation->finish(ok,result["error"].toString(ok?(action=="delete"?"照片已删除":"操作完成"):"照片操作未能完成"));
+        QString message=result.value("error").toString(ok?(action=="delete"?"照片已删除":"操作完成"):"照片操作未能完成");
+        if(action=="remote-send"){
+            const int files=result["files"].toInt(-1);
+            const bool hasReceipt=files>=0&&result["folder"].isString();
+            ok=ok&&!result.contains("error")&&hasReceipt&&files>0;
+            const QString folder=result["folder"].toString();
+            QString receipt=hasReceipt?QString("已发送 %1 个文件至 %2%3").arg(files).arg(remoteOrigin,folder):QString();
+            const QString why=result.value("error").toString("未收到有效的传输完成回执，请检查目的地。");
+            message=ok?receipt:(receipt.isEmpty()?why:why+"\n"+receipt);
+        }
+        if(operation)operation->finish(ok,message);
         else if(!ok){
             auto *message=new TouchSettings::OperationDialog(owner,"共享已中断",{}, {},{},false);
             message->setProperty("albumDialog",true);
-            message->finish(false,result["error"].toString("传输服务意外退出"));
+            message->finish(false,result.value("error").toString("传输服务意外退出"));
             message->open();
         }
         if(ok&&(action=="move"||action=="delete")&&filesChanged)filesChanged();
@@ -195,108 +214,7 @@ public:
         process.disconnect(this);
         if(jobRunning){process.terminate();if(!process.waitForFinished(1500))process.kill();}
     }
-    void addFtp(std::function<void()> onSaved={}){
-        using namespace TouchSettings;
-        CardDialog dialog(owner,"添加 FTP 服务器",1200);
-        dialog.setProperty("albumDialog",true);
-        auto *name=new QLineEdit;
-        auto *host=new QLineEdit;
-        auto *port=new QLineEdit("21");
-        port->setValidator(new QIntValidator(1,65535,port));
-        auto *user=new QLineEdit;
-        auto *password=new QLineEdit;
-        password->setEchoMode(QLineEdit::Password);
-        auto *directory=new QLineEdit("/");
-        auto *tls=new QCheckBox("显式 FTPS");
-        auto *error=new ErrorDetails;
-        auto *form=new QGridLayout;
-        const QList<QPair<QString,QLineEdit*>> fields{{"名称",name},{"主机地址",host},{"端口",port},
-            {"用户名",user},{"密码",password},{"远程目录",directory}};
-        QList<QLineEdit*> inputs;
-        for(int i=0;i<fields.size();++i){
-            const auto entry=fields[i];
-            auto *field=new QVBoxLayout;
-            field->addWidget(new QLabel(entry.first));
-            entry.second->setContextMenuPolicy(Qt::NoContextMenu);
-            field->addWidget(entry.second);
-            form->addLayout(field,i/2,i%2);
-            inputs.append(entry.second);
-        }
-        dialog.body->addLayout(form);
-        dialog.body->addWidget(row("TLS 加密",new Switch(tls)));
-        tls->setParent(&dialog);tls->hide();
-        dialog.body->addWidget(error);
-        auto *cancel=control("取消");auto *save=control("保存服务器");
-        save->setProperty("dialogPrimary",true);
-        dialog.body->addLayout(touchKeyboard(&dialog,dialog.body,inputs,name));
-        auto *buttons=new QHBoxLayout;
-        cancel->setProperty("dialogCancel",true);
-        buttons->addWidget(cancel,1);buttons->addWidget(save,1);dialog.pinActions(buttons);
-        auto *state=new QLabel;
-        state->setWordWrap(true);
-        dialog.body->addWidget(state);
-        state->hide();
-        const auto validate=[=]{
-            save->setEnabled(!name->text().trimmed().isEmpty()&&!host->text().trimmed().isEmpty()&&
-                             port->hasAcceptableInput());
-        };
-        for(auto *field:{name,host,port})connect(field,&QLineEdit::textChanged,&dialog,validate);
-        validate();
-        connect(cancel,&QPushButton::clicked,&dialog,&QDialog::reject);
-        connect(save,&QPushButton::clicked,&dialog,[&,state,validate]{
-            save->setEnabled(false);
-            for(auto *field:inputs)field->setEnabled(false);
-            state->show();state->setText("正在保存 FTP 服务器…");error->hide();
-            request(&dialog,"ftp-save",{{"name",name->text().trimmed()},{"host",host->text().trimmed()},
-                {"port",port->text().toInt()},{"user",user->text().isEmpty()?"anonymous":user->text()},
-                {"password",password->text()},{"directory",directory->text().isEmpty()?"/":directory->text()},{"tls",tls->isChecked()}},
-                [&,state,validate](QJsonObject result){
-                    if(!result.contains("error")){dialog.accept();return;}
-                    for(auto *field:inputs)field->setEnabled(true);
-                    state->setText("保存失败，可以修改后重试。");
-                    error->setError(result["error"].toString());
-                    error->show();validate();
-                });
-        });
-        name->setFocus();
-        if(dialog.exec()==QDialog::Accepted&&onSaved)QTimer::singleShot(0,this,std::move(onSaved));
-    }
-    void chooseFtp(QJsonObject data){
-        using namespace TouchSettings;
-        auto *loading=new OperationDialog(owner,"FTP 服务器",{}, {},{},false);
-        loading->setProperty("albumDialog",true);
-        loading->loading("正在读取 FTP 服务器…");
-        loading->open();
-        request(loading,"ftp-list",{},[this,loading,data](QJsonObject result)mutable{
-            if(result.contains("error")){loading->finish(false,result["error"].toString());return;}
-            loading->accept();
-            const auto servers=result["servers"].toArray();
-            if(servers.isEmpty()){
-                auto *message=new OperationDialog(owner,"FTP 服务器","请先添加一个 FTP 服务器。","添加服务器",
-                    [this,data](OperationDialog *dialog){dialog->accept();addFtp([this,data]{chooseFtp(data);});},false);
-                message->setProperty("albumDialog",true);
-                message->open();
-                return;
-            }
-            CardDialog picker(owner,"选择 FTP 服务器",850);
-            picker.setProperty("albumDialog",true);
-            auto *server=new QComboBox(&picker);server->hide();
-            for(const auto &entry:servers){
-                const auto item=entry.toObject();
-                server->addItem(item["name"].toString()+" · "+item["host"].toString(),item["id"].toString());
-            }
-            picker.body->addWidget(new OptionWheel("FTP 服务器",server,nullptr,74));
-            auto *send=control("发送");auto *cancel=control("取消");
-            send->setProperty("dialogPrimary",true);cancel->setProperty("dialogCancel",true);
-            auto *buttons=new QHBoxLayout;
-            buttons->addWidget(cancel,1);buttons->addWidget(send,1);picker.body->addLayout(buttons);
-            connect(cancel,&QPushButton::clicked,&picker,&QDialog::reject);
-            connect(send,&QPushButton::clicked,&picker,&QDialog::accept);
-            if(picker.exec()!=QDialog::Accepted)return;
-            data["server"]=server->currentData().toString();
-            launch("ftp-send","发送到 FTP","开始发送","使用当前 Wi-Fi 将照片发送到所选服务器。",data);
-        });
-    }
+#include "remote_storage_ui.inc"
     void removePhotos(const QJsonArray &selection,const QString &medium,std::function<void()> onRemoved){
         if(selection.isEmpty()||jobRunning)return;
         filesChanged=std::move(onRemoved);
@@ -325,7 +243,7 @@ public:
             dialog.body->addWidget(button);
         };
         add("发送到智能设备","smart");
-        add("发送到 FTP 服务器","ftp-send");
+        add("发送到远程存储","remote-send");
         add(medium=="internal"?"移动到 SD 卡":"移动到机内存储","move");
         auto *back=control("取消");dialog.body->addWidget(back);
         connect(back,&QPushButton::clicked,&dialog,&QDialog::reject);
@@ -337,8 +255,8 @@ public:
             launch(route,"移动照片","移动",medium=="internal"?
                 "将整张照片连同已有的 RAW 和 JPEG 移动到 SD 卡。":
                 "将整张照片连同已有的 RAW 和 JPEG 移动到机内存储。",data);
-        }else if(route=="ftp-send"){
-            chooseFtp(data);
+        }else if(route=="remote-send"){
+            remoteStorage(data);
         }
     }
 };

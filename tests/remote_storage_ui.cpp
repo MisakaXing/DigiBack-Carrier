@@ -1,0 +1,368 @@
+#include "../qt/album_share.h"
+#include <QApplication>
+#include <QFile>
+#include <QMouseEvent>
+#include <QTemporaryDir>
+
+static void require(bool condition,const char *label){
+    if(!condition){qCritical("%s",label);std::exit(1);}
+}
+
+static QPushButton *button(QWidget *w,const QString &name){
+    if(!w)return nullptr;
+    for(auto *b:w->findChildren<QPushButton*>())
+        if (b->isVisible()&&(b->objectName()==name||b->text()==name))return b;
+    return nullptr;
+}
+
+int main(int argc,char **argv){
+    QApplication app(argc,argv);
+    TouchMotion::setReduced(qEnvironmentVariableIsSet("PHASEONE_TEST_SAVING"));
+    auto tap=[](QWidget *target,const QPointF &point){
+        QMouseEvent press(QEvent::MouseButtonPress,point,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease,point,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(target,&press);QApplication::sendEvent(target,&release);
+    };
+    QTemporaryDir scratch;
+    require(scratch.isValid(),"temporary fixture directory");
+    QFile helper(scratch.filePath("helper.py"));
+    require(helper.open(QIODevice::WriteOnly),"helper fixture");
+    helper.write(R"PY(import json, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+data = json.load(sys.stdin)
+cmd = sys.argv[1]
+servers = [dict(id="offline", name="断线目标", protocol="ftps", directory="/", supported=True),
+           dict(id="nas", name="工作室", protocol="webdav", directory="/photos", supported=True)]
+servers.append(dict(id="slow", name="慢目标", protocol="sftp", directory="/", supported=True))
+servers.append(dict(id="denied", name="权限目标", protocol="webdav", directory="/", supported=True))
+protocols = [dict(id="webdav", supported=True), dict(id="sftp", supported=False), dict(id="smb", supported=True),
+             dict(id="ftps", supported=True), dict(id="ftp", supported=True)]
+if cmd == "remote-list":
+    result = dict(servers=servers if (root/"saved").exists() else [], protocols=protocols)
+elif cmd == "remote-save":
+    (root/"saved").write_text(json.dumps(data))
+    result = dict(servers=servers, protocols=protocols, saved_id="nas")
+elif cmd == "remote-probe":
+    sid = data["server"]
+    with (root/"attempts").open("a") as log:
+        log.write(sid + "\n")
+    if sid=="slow":
+        time.sleep(3)
+        result = dict(status="red", message="连接超时")
+    elif sid=="offline":
+        result = dict(status="red", message="主机不可达")
+    elif sid=="denied":
+        attempts = root/"denied"
+        count = int(attempts.read_text()) if attempts.exists() else 0
+        attempts.write_text(str(count+1))
+        result = dict(status="yellow", message="没有写权限")
+    else:
+        result = dict(status="green", message="可读写")
+elif cmd == "remote-browse":
+    if data["server"] == "offline":
+        result = dict(error="远程存储响应超时")
+    elif not data["folder"]:
+        result = dict(folder="", folders=[dict(name="客户交付", path="客户交付")])
+    elif data["folder"] == "客户交付":
+        result = dict(folder="客户交付", folders=[])
+    else:
+        raise AssertionError(data)
+elif cmd == "remote-send":
+    (root/"sent").write_text(json.dumps(data))
+    result = (dict(error="远程目录没有写权限", files=1, folder=data["folder"]) if (root/"fail").exists()
+              else dict(files=2, folder=data["folder"]))
+else:
+    raise AssertionError(cmd)
+print(json.dumps(result))
+)PY");
+    helper.close();
+    const bool fail=qEnvironmentVariableIsSet("PHASEONE_TEST_REMOTE_FAILURE");
+    if(fail){QFile marker(scratch.filePath("fail"));require(marker.open(QIODevice::WriteOnly),"failure fixture");}
+    qputenv("PHASEONE_SHARE_HELPER",helper.fileName().toUtf8());
+    struct OwnerBackdrop final:QWidget {
+        void paintEvent(QPaintEvent *)override{QPainter p(this);p.fillRect(rect(),QColor("#194c75"));}
+    } owner;
+    const bool compact=qEnvironmentVariableIsSet("PHASEONE_TEST_COMPACT");
+    owner.resize(compact?1280:1920,compact?720:1080);
+    owner.setWindowFlag(Qt::FramelessWindowHint);
+    // The actual shell, unlike a bare QWidget fixture, sets an inherited
+    // content-height rule for every QLineEdit.
+    owner.setStyleSheet("QComboBox,QSpinBox,QLineEdit{background:#282d32;border:1px solid #444c54;padding:10px;min-height:40px;}");
+    owner.move(0,0);
+    if(qEnvironmentVariableIsSet("PHASEONE_TEST_LIGHT")){
+        QPalette p=owner.palette();p.setColor(QPalette::Window,Qt::white);p.setColor(QPalette::WindowText,Qt::black);owner.setPalette(p);
+        if(!qEnvironmentVariableIsSet("PHASEONE_TEST_THEME_FALLBACK"))owner.setProperty("lightTheme",true);
+    }
+    if(!qEnvironmentVariableIsSet("PHASEONE_TEST_LIGHT"))owner.setProperty("lightTheme",false);
+    owner.show();
+    // Production modal: sample actual geometry across both directions. A cast,
+    // timer completion, or visible destination alone would miss a hard cut.
+    {
+        TouchSettings::CardDialog card(&owner,"Entry / return",560,false);
+        QSet<int> entering,leaving; int completed=0;
+        QObject::connect(&card,&QDialog::finished,[&]{++completed;});
+        QTimer sample;
+        QObject::connect(&sample,&QTimer::timeout,[&]{
+            (card.property("sheetLeaving").toBool()?leaving:entering).insert(card.y());
+        });
+        sample.start(4);
+        QTimer::singleShot(200,&card,[&]{card.accept();card.reject();});
+        require(card.exec()==QDialog::Accepted&&completed==1,"rapid accept/reject keeps first result once");
+        require(entering.size()>=3&&leaving.size()>=3,"card entry and exit each render intermediate positions");
+    }
+    AlbumShare sharing(&owner);
+    int protocolPass=0;bool pickerOpened=false;
+    int step=0;bool retried=false,askedKeyboard=false;int editorPhase=0;QElapsedTimer fast, focusWindow;
+    int closedPanelY=-1, closedDockBottom=-1;
+    QTimer driver;
+    QObject::connect(&driver,&QTimer::timeout,&owner,[&]{
+        auto *d=QApplication::activeModalWidget();
+        if(!d||d->property("sheetLeaving").toBool())return;
+        const auto page=d->property("remotePage").toString();
+        if(page=="servers"||page=="manage"||page=="folders"){
+            require(d->width()==(compact?1240:1428),"main remote panel has approved width");
+            require(d->height()==(compact?676:968),"main remote panel has approved height");
+        }
+        auto press=[&](const QString &id){auto *b=button(d,id);if(!b||!b->isEnabled())return false;++step;QTimer::singleShot(0,b,[b]{b->click();});return true;};
+        auto text=[&]{QString result;for(auto *l:d->findChildren<QLabel*>())if(l->isVisible())result+=l->text()+"\n";return result;};
+        // Drive the real chooser entered from Add, not a standalone wheel.
+        if(step==3&&page=="protocol"){
+            auto *wheel=d->findChild<QWidget*>("remoteProtocolWheel");
+            auto *choices=d->findChild<QComboBox*>("remoteProtocolChoices");
+            require(wheel&&choices&&wheel->isVisible()&&!choices->isVisible(),"uses touch wheel, not combo popup");
+            require(d->property("lightTheme").toBool()==qEnvironmentVariableIsSet("PHASEONE_TEST_LIGHT"),"wheel agrees with owner theme");
+            auto down=[&]{QKeyEvent key(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier);QApplication::sendEvent(wheel,&key);};
+            if(protocolPass==0||protocolPass==1){
+                require(choices->currentData()=="webdav","wheel starts at current protocol");
+                down();
+                require(choices->currentData()=="smb","wheel skips unavailable protocol");
+                if(protocolPass==0){
+                    auto *b=button(d,"remoteProtocolCancel");++protocolPass;pickerOpened=false;b->click();return;
+                }
+            }else if(protocolPass==2){
+                require(choices->currentData()=="smb","reopen starts at confirmed selection");
+                QPoint center=wheel->rect().center();
+                QMouseEvent p(QEvent::MouseButtonPress,center,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+                QApplication::sendEvent(wheel,&p);
+                QPoint end=center+QPoint(0,wheel->height()*2/3);
+                QMouseEvent m(QEvent::MouseMove,end,Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+                QMouseEvent r(QEvent::MouseButtonRelease,end,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+                QApplication::sendEvent(wheel,&m);QApplication::sendEvent(wheel,&r);
+                require(choices->currentData()=="webdav","drag commits a draft selection");
+            }
+            auto *b=button(d,"remoteProtocolApply");require(b&&b->isEnabled(),"protocol selection can confirm");
+            ++protocolPass;pickerOpened=false;b->click();return;
+        }
+        if(step==0&&d->windowTitle().startsWith("共享 ")){
+            for(auto *c:d->findChildren<QCheckBox*>())if(c->text()=="包含 RAW")c->setChecked(true);
+            press("发送到远程存储");
+        }else if(step==1&&page=="servers"&&text().contains("设置")){
+            press("remoteManage");
+        }else if(step==2&&page=="manage"){
+            press("remoteManage");
+        }else if(step==3&&page=="editor"){
+            auto *name=d->findChild<QLineEdit*>("name");
+            auto *host=d->findChild<QLineEdit*>("host");
+            if(!name||!host)return;
+            if(protocolPass<3){
+                if(pickerOpened)return;
+                auto *b=button(d,"remoteProtocol");if(!b||!b->isEnabled())return;
+                auto *port=d->findChild<QLineEdit*>("port");
+                if(protocolPass==0)port->setText("8443");
+                if(protocolPass==1)require(port->text()=="8443"&&b->text().contains("WebDAV"),"cancel preserves custom port");
+                if(protocolPass==2)require(port->text()=="445"&&d->findChild<QLineEdit*>("share")->isVisible(),"SMB selection updates port and shared-folder field");
+                pickerOpened=true;QTimer::singleShot(0,b,[b]{b->click();});return;
+            }
+            require(d->findChild<QLineEdit*>("port")->text()=="443"&&!d->findChild<QLineEdit*>("share")->isVisible(),"restores webdav defaults after switch");
+            if(!askedKeyboard){
+                askedKeyboard=true;focusWindow.start();
+                auto *panel=d->findChild<QWidget*>("remoteEditorPanel");
+                require(panel&&panel->width()*10<=owner.width()*7,"closed editor leaves visible side margins");
+                closedPanelY=panel->y();closedDockBottom=d->height();
+                require(d->mask().boundingRect().height()<=owner.height()-100,"visible closed card not near full-screen");
+                const auto capture=qEnvironmentVariable("PHASEONE_TEST_REMOTE_CAPTURE");
+                if(!capture.isEmpty())d->grab().save(capture+"/editor-closed.png");
+                auto *label=button(d,"remoteFieldLabel_name");
+                require(label&&!d->findChild<QPushButton*>("remoteAdvanced"),"name title tappable; no advanced toggle");
+                tap(label,label->rect().center());
+                return;
+            }
+            auto *dock=d->findChild<QWidget*>("touchKeyboardDock");
+            auto *motionKeys=dock?dock->findChild<QLabel*>("keyboardMotionKeys"):nullptr;
+            if(motionKeys&&motionKeys->isVisible())return;
+            if(editorPhase==4){
+                const int y=d->findChild<QWidget*>("remoteEditorPanel")->y();
+                require(!dock->isVisible()&&y==closedPanelY&&d->mask().boundingRect().height()<=owner.height()-100,
+                        "Done closes the dock and restores the card after the closing slide");
+                name->setText("工作室");host->setText("127.0.0.1");
+                require(!button(d,"remoteSave")->isEnabled(),"new non-ASCII name rejected");
+                name->setText("Studio");host->setText("127.0.0.1");
+                auto *save=button(d,"remoteSave");
+                require(save&&save->height()>=80,"Save retains a large visible hit target");
+                press("remoteSave");return;
+            }
+            require(dock&&dock->isVisible(),"keyboard is visible on the next UI turn");
+            auto *surface=dock->findChild<QWidget*>("touchKeyboardSurface");
+            require(surface,"remote editor has a live keyboard surface");
+            if(editorPhase==0){
+                auto *panel=d->findChild<QWidget*>("remoteEditorPanel");
+                const QPoint keyPixel(dock->width()/2,dock->y()+4);
+                require(panel->y()==12&&dock->geometry().bottom()<closedDockBottom
+                            &&d->mask().contains(keyPixel),
+                        "card and keyboard move directly to final visible geometry");
+            }
+            auto *port=d->findChild<QLineEdit*>("port");
+            auto *directory=d->findChild<QLineEdit*>("directory");
+            auto *scroll=d->findChild<QScrollArea*>();
+            require(scroll&&port&&directory&&directory->isVisible(),"mount directory is on the main form");
+            require(directory->text()=="/","mount directory defaults to root");
+            for(auto *field:d->findChildren<QLineEdit*>())
+                if(field->isVisible())require(field->height()>=(compact?72:96),
+                                              "all visible edit fields override the inherited shell minimum");
+            auto *current=editorPhase==0?name:editorPhase==1?host:editorPhase==2?port:directory;
+            if(!current->hasFocus())return;
+            const auto visible=QRect(scroll->viewport()->mapToGlobal(QPoint()),scroll->viewport()->size());
+            const auto fieldRect=QRect(current->mapToGlobal(QPoint()),current->size());
+            if(!visible.contains(fieldRect)){
+                if(focusWindow.elapsed()<500)return;
+                qCritical()<<"field"<<current->objectName()<<"viewport"<<visible<<"editor"<<fieldRect;
+                require(false,"focused editor is fully inside actual scroll viewport");
+            }
+            auto *panel=d->findChild<QWidget*>("remoteEditorPanel");
+            auto *footer=d->findChild<QWidget*>("remoteEditorFooter");
+            require(panel&&footer&&panel->width()==footer->width(),"form and Save footer have the same bounded width");
+            if(dock->width()<owner.width()-20&&focusWindow.elapsed()<500)return;
+            qInfo()<<"open geometry"<<d->size()<<panel->size()<<dock->size()<<owner.size();
+            require(panel->width()*10<=owner.width()*7&&dock->width()>=owner.width()-20,"only keyboard spans display width");
+            require(qAbs(panel->mapToGlobal(panel->rect().center()).x()-owner.mapToGlobal(owner.rect().center()).x())<4,
+                    "form stays horizontally centered");
+            require(footer->mapToGlobal(QPoint(0,footer->height())).y()<=dock->mapToGlobal(QPoint()).y(),
+                    "Save footer is fully above the dock");
+            if(editorPhase==0){
+                const auto frame=[&](QWidget *w){return QRect(w->mapTo(d,QPoint()),w->size());};
+                const auto dockRect=frame(dock),cardRect=frame(panel);
+                const auto screenshot=d->grab().toImage();
+                const auto expected=qEnvironmentVariableIsSet("PHASEONE_TEST_LIGHT")?QColor("#f9fbfe"):QColor("#22272f");
+                require(screenshot.pixelColor(cardRect.left()+12,cardRect.top()+40)==expected,
+                        "editor title backing is opaque and matches the rest of the theme");
+                require(!d->testAttribute(Qt::WA_TranslucentBackground),"editor uses a native opaque backing surface");
+                if(QGuiApplication::platformName()=="xcb"){
+                    QGuiApplication::sync();
+                    auto *screen=QGuiApplication::primaryScreen();
+                    const auto root=screen->grabWindow(0).toImage();
+                    const QPoint outside=d->mapToGlobal(QPoint(4,cardRect.center().y()));
+                    const QPoint inside=d->mapToGlobal(QPoint(cardRect.left()+12,cardRect.top()+40));
+                    require(root.valid(outside)&&root.valid(inside),"samples inside native desktop");
+                    require(root.pixelColor(outside).rgb()==QColor("#194c75").rgb(),
+                            "native window shape exposes the underlying owner");
+                    require(root.pixelColor(inside).rgb()==expected.rgb(),"native title panel paints opaque pixels without a compositor");
+                }
+
+                require(!d->mask().contains(QPoint(4,cardRect.center().y())),"X11 window mask excludes gap beside card");
+                for(const auto &letter:{QString("q"),QString("p")}){
+                    QPushButton *hit=nullptr;
+                    for(auto *key:dock->findChildren<QPushButton*>("touchKeyboardKey"))
+                        if(key->isVisible()&&key->text()==letter)hit=key;
+                    require(hit,"edge key is present");
+                    const QPoint where=hit->mapTo(d,hit->rect().center());
+                    require(dockRect.contains(where)&&!cardRect.contains(where)&&d->mask().contains(where)
+                        &&d->childAt(where)==hit,"left/right keys render and hit-test beyond the card");
+                    tap(hit,hit->rect().center());
+                }
+                require(name->text()=="qp","edge touches enter text into active field");
+            }
+            const auto capture=qEnvironmentVariable("PHASEONE_TEST_REMOTE_CAPTURE");
+            if(!capture.isEmpty())d->grab().save(capture+
+                (editorPhase==0?"/editor.png":editorPhase==1?"/editor-host.png":editorPhase==2?"/editor-port.png":"/editor-directory.png"));
+            if(editorPhase==0){
+                ++editorPhase;focusWindow.restart();button(d,"touchKeyboardNext")->click();return;
+            }
+            if(editorPhase==1){
+                ++editorPhase;focusWindow.restart();button(d,"touchKeyboardNext")->click();return;
+            }
+            if(editorPhase==2){
+                ++editorPhase;focusWindow.restart();button(d,"touchKeyboardNext")->click();return;
+            }
+            ++editorPhase;button(d,"touchKeyboardDone")->click();return;
+        }else if(step==4&&page=="manage"){
+            auto *list=d->findChild<QListWidget*>("remoteServers");
+            if(!list||list->count()!=4||!list->item(1)->data(Qt::UserRole+4).toString().contains("可用"))return;
+            QFile log(scratch.filePath("attempts"));
+            require(log.open(QIODevice::ReadOnly)&&log.readAll()=="nas\n","only newly saved profile auto-probed in Settings");
+            require(button(d,"remoteTest")&&button(d,"remoteTest")->isEnabled(),"manual Test visible in Settings");
+            auto *back=button(d,"remoteBack");require(back,"return to chooser");
+            QTimer::singleShot(0,back,[back]{back->click();});
+        }else if(step==4&&page=="servers"){
+            auto *list=d->findChild<QListWidget*>("remoteServers");
+            if(!list||list->count()!=4)return;
+            if(!fast.isValid())fast.start();
+            if(!list->item(0)->data(Qt::UserRole+4).toString().contains("不可用")||!list->item(1)->data(Qt::UserRole+4).toString().contains("可用")||
+               !list->item(3)->data(Qt::UserRole+4).toString().contains("读写异常"))return;
+            require(list->item(2)->data(Qt::UserRole+4).toString().contains("检查中"),"slow probe does not gate other rows");
+            require(list->itemWidget(list->item(0))->findChild<QLabel*>("remoteItemStatus")->text().startsWith("●")&&
+                    list->itemWidget(list->item(1))->findChild<QLabel*>("remoteItemStatus")->text().startsWith("●")&&
+                    list->itemWidget(list->item(3))->findChild<QLabel*>("remoteItemStatus")->text().startsWith("●"),
+                    "three status indicators present");
+            if(!retried){
+                retried=true;list->setCurrentRow(3);
+                auto *test=button(d,"remoteTest");require(test&&test->isEnabled(),"manual Test visible in chooser");test->click();
+                emit list->itemClicked(list->item(3));
+                require(text().contains("验证"),"yellow row tap retries without navigation");return;
+            }
+            require(fast.elapsed()<2600,"slow probe must not delay taps");
+            const auto capture=qEnvironmentVariable("PHASEONE_TEST_REMOTE_CAPTURE");
+            tap(list->viewport(),list->visualItemRect(list->item(1)).center());
+            require(list->currentRow()==1,"touching green row selects it without auto-browsing");
+            require(button(d,"remoteTest")->isEnabled(),"green row remains testable");
+            require(button(d,"remoteBrowse")->isEnabled(),"green selection enables primary folder action");
+            if(!capture.isEmpty())d->grab().save(capture+"/servers.png");
+            press("remoteBrowse");
+        }else if(step==5&&page=="folders"){
+            auto *list=d->findChild<QListWidget*>("remoteFolders");
+            if(!list||list->count()!=1||!list->item(0)->text().contains("客户交付"))return;
+            ++step;QTimer::singleShot(0,list,[list]{emit list->itemClicked(list->item(0));});
+        }else if(step==6&&page=="folders"){
+            auto *path=d->findChild<QLabel*>("remotePath");
+            if(path&&path->text().contains("/photos/客户交付")&&text().contains("没有子文件夹")){
+                const auto capture=qEnvironmentVariable("PHASEONE_TEST_REMOTE_CAPTURE");
+                if(!capture.isEmpty())d->grab().save(capture+"/folders.png");
+                press("remoteChooseFolder");}
+        }else if(step==7&&button(d,"开始发送")){
+            require(text().contains("客户交付"),"confirmation names the selected folder");
+            press("开始发送");
+        }
+    });
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    QObject::connect(&watchdog,&QTimer::timeout,&owner,[&]{qCritical("UI timed out at step %d",step);std::exit(2);});
+    watchdog.start(18000);
+    driver.start(30);
+    sharing.choose(QJsonArray{QJsonObject{{"jpeg","/fixture/preview.jpg"},{"raw","/fixture/source.IIQ"}}},"internal",{});
+    QFile sent(scratch.filePath("sent"));
+    auto completed=[&]{return button(QApplication::activeModalWidget(),"完成")!=nullptr;};
+    while((sharing.busy()||step<8||!sent.exists()||!completed())&&watchdog.isActive()){
+        QEventLoop loop;
+        QTimer::singleShot(25,&loop,&QEventLoop::quit);
+        loop.exec();
+    }
+    QFile attempts(scratch.filePath("denied"));
+    require(attempts.open(QIODevice::ReadOnly)&&attempts.readAll()=="2","one user retry; no duplicate probe");
+    require(step==8&&sent.open(QIODevice::ReadOnly),"share sent only after confirmation");
+    const auto result=QJsonDocument::fromJson(sent.readAll()).object();
+    require(result.value("server")=="nas"&&result.value("folder")=="客户交付","RPC carries exact profile and folder");
+    require(result.value("raw").toBool()&&result.value("selected").toArray().size()==1,"original file selection and RAW retained");
+    auto *outcome=QApplication::activeModalWidget();
+    auto *mark=outcome?outcome->findChild<QWidget*>("operationMark"):nullptr;
+    require(mark&&mark->property("operationState").toInt()==(fail?TouchSettings::StatusMark::Failure:TouchSettings::StatusMark::Success),
+            "partial failure returned with exit code zero must not display success");
+    if(fail){
+        auto *details=button(outcome,"查看详情");
+        require(details!=nullptr,"failure details available");
+        details->click();
+        auto *error=outcome->findChild<QTextEdit*>("errorDetails");
+        require(error&&error->toPlainText().contains("远程目录没有写权限")&&error->toPlainText().contains("已发送 1 个文件"),
+                "partial result and error preserved");
+    }
+    return 0;
+}

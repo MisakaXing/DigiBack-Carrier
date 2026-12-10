@@ -1,4 +1,5 @@
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -24,10 +25,48 @@ class WifiTimeSyncTest(unittest.TestCase):
                 self.assertFalse(sync.ntp_synchronized(SYNCHRONIZED.replace(old, new)))
 
     def test_station_excludes_hotspot_and_other_interfaces(self):
-        with patch.object(sync, "command", side_effect=["lan:802-3-ethernet\nhotspot:802-11-wireless", "ap"]):
+        with patch.object(sync, "command", side_effect=["lan:802-3-ethernet\nhotspot:802-11-wireless", "shared", "disabled", "ap"]):
             self.assertFalse(sync.station_connected())
         with patch.object(sync, "command", side_effect=["station:802-11-wireless", "infrastructure"]):
             self.assertTrue(sync.station_connected())
+
+    def test_ethernet_client(self):
+        with patch.object(sync, "command", side_effect=["wired:802-3-ethernet", "auto"]):
+            self.assertTrue(sync.station_connected())
+        with patch.object(sync, "command", side_effect=["wired:802-3-ethernet", "disabled", "auto"]):
+            self.assertTrue(sync.station_connected())
+
+    def test_disabled_does_not_poll_or_write(self):
+        with tempfile.TemporaryDirectory() as root:
+            off = Path(root) / "disabled"
+            off.touch()
+            with patch.object(sync, "TIME_OFF", off), patch.object(sync, "command") as run:
+                self.assertFalse(sync.synchronize(wait_seconds=0))
+                run.assert_not_called()
+
+    def test_preference_and_service_transitions(self):
+        spec = importlib.util.spec_from_file_location("settings_service", Path(__file__).with_name("settings-service.py"))
+        settings = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(settings)
+        with tempfile.TemporaryDirectory() as root:
+            off, policy = Path(root)/"disabled", Path(root)/"policy"
+            with patch.object(settings, "TIME_OFF", off), patch.object(settings, "TIME_POLICY", policy), patch.object(settings.subprocess, "run") as run:
+                with self.assertRaises(RuntimeError):
+                    settings.auto_time()
+                policy.touch()
+                run.return_value.returncode = 0
+                self.assertTrue(settings.auto_time()["enabled"])
+                self.assertFalse(settings.auto_time({"enabled":False})["enabled"])
+                self.assertEqual(run.call_args.args[0][1], "stop")
+                self.assertFalse(settings.auto_time()["enabled"])
+                run.return_value.returncode = 1
+                run.return_value.stderr = "fixture error"
+                with self.assertRaises(RuntimeError):
+                    settings.auto_time({"enabled":True})
+                self.assertFalse(settings.auto_time()["enabled"])
+                run.return_value.returncode = 0
+                self.assertTrue(settings.auto_time({"enabled":True})["enabled"])
+                self.assertFalse(off.exists())
 
     def test_no_clock_write_without_ntp_or_wifi(self):
         with patch.object(sync, "station_connected", return_value=False), patch.object(sync, "command") as run:

@@ -47,6 +47,51 @@ def read(path):
     except OSError:
         return ""
 
+TIME_OFF = Path("/etc/phaseone/network-time.disabled")
+TIME_POLICY = Path("/etc/systemd/system/ntpsec.service.d/70-phaseone-auto-time.conf")
+
+
+def auto_time(data=None):
+    if not TIME_POLICY.is_file():
+        raise RuntimeError("系统时间服务尚未配置")
+    if data is None:
+        return {"enabled": not TIME_OFF.exists()}
+    enable = data.get("enabled")
+    if type(enable) is not bool:
+        raise ValueError("时间同步设置无效")
+    TIME_OFF.parent.mkdir(exist_ok=True, parents=True)
+    def ctl(*args):
+        try:
+            proc = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("时间服务未及时响应，请重试")
+        if proc.returncode:
+            raise RuntimeError("无法切换系统时间服务：" + proc.stderr.strip()[:140])
+    # An explicit retry re-applies the service state even if the marker already matches.
+    was_off = TIME_OFF.exists()
+    try:
+        if enable:
+            TIME_OFF.unlink(missing_ok=True)
+            ctl("start", "ntpsec.service")
+            ctl("is-active", "--quiet", "ntpsec.service")
+            ctl("--no-block", "start", "phaseone-wifi-time-sync.service")
+        else:
+            TIME_OFF.touch(mode=0o600, exist_ok=True)
+            ctl("stop", "phaseone-wifi-time-sync.service", "ntpsec.service")
+    except (OSError, RuntimeError):
+        # Restore the stored intent and request reconciliation after partial failure.
+        if was_off:
+            TIME_OFF.touch(mode=0o600, exist_ok=True)
+            recovery = ["stop", "phaseone-wifi-time-sync.service", "ntpsec.service"]
+        else:
+            TIME_OFF.unlink(missing_ok=True)
+            recovery = ["start", "ntpsec.service", "phaseone-wifi-time-sync.service"]
+        with contextlib.suppress(OSError, RuntimeError):
+            ctl("--no-block", *recovery)
+        raise
+    return {"enabled": not TIME_OFF.exists()}
+
+
 def set_system_clock(data):
     seconds = data.get("unix_seconds")
     if type(seconds) is not int or not 0 <= seconds <= (2**63 - 1) // 1_000_000_000:
@@ -1228,7 +1273,7 @@ def wifi_action(action, data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("identity", "telemetry", "set-time", "wifi-status", "wifi-scan",
+    parser.add_argument("action", choices=("identity", "telemetry", "set-time", "auto-time-status", "auto-time-set", "wifi-status", "wifi-scan",
                                           "wifi-connect", "wifi-radio", "wifi-off-all", "hotspot-start", "hotspot-stop", "hotspot-save"))
     action = parser.parse_args().action
     try:
@@ -1236,6 +1281,8 @@ def main():
             result = identity()
         elif action == "telemetry":
             result = telemetry()
+        elif action == "auto-time-status":
+            result = auto_time()
         elif action == "wifi-status":
             result = wifi_status()
         else:
@@ -1245,7 +1292,7 @@ def main():
             data = json.loads(raw) if raw.strip() else {}
             if not isinstance(data, dict):
                 raise ValueError("设置请求格式错误")
-            result = set_system_clock(data) if action == "set-time" else wifi_action(action, data)
+            result = set_system_clock(data) if action == "set-time" else auto_time(data) if action == "auto-time-set" else wifi_action(action, data)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except WifiCredentialsError as error:

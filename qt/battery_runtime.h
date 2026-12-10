@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -24,7 +25,9 @@ struct BatteryTelemetryDebounce {
 class BatteryRuntime {
     static constexpr double capacityWh = 26.64;
     static constexpr double outletExitWatts = 0.5;
-    static constexpr std::int64_t warmupMs = 20'000;
+    static constexpr std::int64_t dischargeWarmupMs = 20'000;
+    static constexpr std::uint64_t chargeSeedSpacingMs = 1'500;
+    static constexpr std::uint64_t chargeSeedMaxAgeMs = 20'000;
     static constexpr std::int64_t staleMs = 15'000;
     static constexpr std::int64_t refreshMs = 60'000;
     static constexpr double powerTimeConstantMs = 60'000;
@@ -42,7 +45,9 @@ class BatteryRuntime {
     int missingPowerSamples=0;
     int missingEstimateSamples=0;
     bool hadGap=false;
-    std::int64_t chargingObservedMs=0;
+    std::array<double,3> chargeSeed{};
+    std::size_t chargeSeedCount=0;
+    std::int64_t chargeSeedStartMs=0, chargeSeedLastMs=0;
 
     static std::uint64_t elapsedMs(std::int64_t nowMs, std::int64_t thenMs) {
         return static_cast<std::uint64_t>(nowMs) - static_cast<std::uint64_t>(thenMs);
@@ -54,12 +59,24 @@ class BatteryRuntime {
             (watts > std::fma(0.2, filteredWatts, filteredWatts) ||
              watts < std::fma(-0.2, filteredWatts, filteredWatts));
         if (!hasBaseline) firstSampleMs = nowMs;
-        if (!hasBaseline || significantChange) {
+        if (!hasBaseline && flow==BatteryFlow::Charging) {
+            // Three fresh paired SOC/power samples seed the ETA without letting
+            // the plug-in transient dominate a one-minute EMA.
+            if(chargeSeedCount&&elapsedMs(nowMs,chargeSeedStartMs)>=chargeSeedMaxAgeMs)
+                chargeSeedCount=0;
+            if(chargeSeedCount&&elapsedMs(nowMs,chargeSeedLastMs)<chargeSeedSpacingMs)return;
+            if(!chargeSeedCount)chargeSeedStartMs=nowMs;
+            chargeSeedLastMs=nowMs;
+            chargeSeed[chargeSeedCount++]=watts;
+            if(chargeSeedCount<chargeSeed.size())return;
+            std::sort(chargeSeed.begin(),chargeSeed.end());
+            filteredWatts=chargeSeed[1];
+            chargeSeedCount=0;
+        } else if (!hasBaseline || significantChange) {
             filteredWatts = watts;
         } else {
             const auto realGap = elapsedMs(nowMs,lastSampleMs);
             const auto effectiveGap = flow==BatteryFlow::Charging ? std::min<std::uint64_t>(realGap,hadGap?2'000:5'000) : realGap;
-            if(flow==BatteryFlow::Charging&&!hadGap)chargingObservedMs+=effectiveGap;
             const auto sampleGapMs = static_cast<double>(effectiveGap);
             const double weight = -std::expm1(-sampleGapMs / powerTimeConstantMs);
             filteredWatts += (watts - filteredWatts) * weight;
@@ -67,7 +84,7 @@ class BatteryRuntime {
         lastSampleMs = nowMs;
 
         if (!significantChange) {
-            if (!displayedMinutes && (flow==BatteryFlow::Charging ? chargingObservedMs : elapsedMs(nowMs, firstSampleMs)) < warmupMs) return;
+            if (!displayedMinutes && flow!=BatteryFlow::Charging && elapsedMs(nowMs, firstSampleMs) < dischargeWarmupMs) return;
             if (displayedMinutes && elapsedMs(nowMs, lastRefreshMs) < refreshMs) return;
         }
 
@@ -91,7 +108,7 @@ class BatteryRuntime {
     void clearEstimate(){
         filteredWatts=0;
         displayedMinutes.reset();
-        chargingObservedMs=0;
+        chargeSeedCount=0;
     }
 
 public:

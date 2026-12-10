@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installed in NetworkManager/dispatcher.d/no-wait.d.
 case "$2" in
-    up|dhcp4-change|dhcp6-change) [ -d "/sys/class/net/$1/phy80211" ] || exit 0 ;;
+    up|dhcp4-change|dhcp6-change) [ -e "/sys/class/net/$1/device" ] || exit 0 ;;
     connectivity-change) [ "$CONNECTIVITY_STATE" = FULL ] || exit 0 ;;
     *) exit 0 ;;
 esac
