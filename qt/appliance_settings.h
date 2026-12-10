@@ -165,7 +165,7 @@ class ApplianceSettings : public QObject {
     bool syncingHotspotBand=false;
     bool modePrompt=false;
     QString pendingMode, modeGoal;
-    QString pendingHotspotBand;
+    QString pendingHotspotBand,savingHotspotBand;
     bool pendingOn=false;
     QString expectedMode() const {
         return wireless["hotspot_active"].toBool()?"hotspot":wireless["wifi_enabled"].toBool()?"station":"off";
@@ -206,13 +206,22 @@ class ApplianceSettings : public QObject {
         syncWireless();
         dialog->open();
     }
+    bool startHotspotBandSave(const QString &band){
+        savingHotspotBand=band;
+        if(wirelessRun("hotspot-save",{{"band",band},{"_expected_mode",expectedMode()}}))return true;
+        savingHotspotBand.clear();
+        return false;
+    }
     bool requestHotspotBand(const QString &band){
-        if(band.isEmpty()||band==wireless["hotspot_band"].toString("2.4")||!hotspotBand->isEnabled())return false;
+        if(band.isEmpty()||band==wireless["hotspot_band"].toString("2.4")||
+           !hotspotBand->isEnabled()||!pendingMode.isEmpty())return false;
         if(readerBusy()){
-            if(pendingMode.isEmpty())pendingHotspotBand=band;
-            return false;
+            pendingHotspotBand=band;
+            setHotspotError({});
+            syncWireless();
+            return true;
         }
-        return wirelessRun("hotspot-save",{{"band",band},{"_expected_mode",expectedMode()}});
+        return startHotspotBandSave(band);
     }
     int wifiOffAttempts=0;
     TouchSettings::Switch *radioSwitch=nullptr, *hotspotSwitch=nullptr;
@@ -554,6 +563,11 @@ class ApplianceSettings : public QObject {
             modeGoal.clear();
         }
         if(completed!="identity"&&!data.contains("error")&&!hasRoles)data["error"]="无法确认无线状态";
+        if(completed=="hotspot-save"&&!savingHotspotBand.isEmpty()){
+            if(!data.contains("error")&&(roleUnverified.toBool()||data["hotspot_band"].toString()!=savingHotspotBand))
+                data["error"]="未能确认热点频段已保存，请重试";
+            savingHotspotBand.clear();
+        }
         modeReadbackPending=completedMode&&data.contains("error");
         wirelessProgress=modeReadbackPending?QString("正在读取无线状态…"):QString();
         if(!pendingMode.isEmpty()){
@@ -566,15 +580,25 @@ class ApplianceSettings : public QObject {
         }
         if(!pendingHotspotBand.isEmpty()){
             const auto band=pendingHotspotBand;
-            pendingHotspotBand.clear();
-            // Apply an intentional wheel selection after a reader, provided it
-            // still describes the same interface and wireless role.
-            if(!data.contains("error")){
+            if(data.contains("error")){
+                pendingHotspotBand.clear();
+                setHotspotError("未能读取无线状态，频段未保存",data);
+                if(completed=="identity")syncWireless();
+            }else{
                 const auto interface=wireless.value("interface").toString();
                 const auto role=expectedMode();
+                // Keep the proposed band on screen through this reader's
+                // sync and through the dispatch of the actual write.
                 QTimer::singleShot(0,this,[this,band,interface,role]{
-                    if(hotspotBand->parentWidget()->isVisible()&&wireless.value("interface").toString()==interface&&expectedMode()==role)
-                        requestHotspotBand(band);
+                    if(pendingHotspotBand!=band)return;
+                    pendingHotspotBand.clear();
+                    const bool sameTarget=hotspotBandWheel->isVisible()&&
+                        wireless["interface"].toString()==interface&&expectedMode()==role&&role!="hotspot"&&
+                        wireless["hardware_fault"].toString().isEmpty()&&!wireless["role_unverified"].toBool()&&apMayStart();
+                    if(sameTarget&&wireless["hotspot_band"].toString("2.4")==band){syncWireless();return;}
+                    if(sameTarget&&startHotspotBandSave(band))return;
+                    if(hotspotBandWheel->isVisible())setHotspotError("无线状态已变化，频段未保存，请重试");
+                    syncWireless();
                 });
             }
         }
@@ -771,7 +795,8 @@ class ApplianceSettings : public QObject {
         const bool wifi=!active&&wireless["wifi_enabled"].toBool();
         const bool hardwareFault=!wireless["hardware_fault"].toString().isEmpty();
         const bool available=!hardwareFault&&!name.isEmpty()&&!wireless["role_unverified"].toBool();
-        const bool busy=modePrompt||modeReadbackPending||wifiOffAttempts>0||(!running.isEmpty()&&!readerBusy());
+        const bool selectingBand=!pendingHotspotBand.isEmpty()||!savingHotspotBand.isEmpty();
+        const bool busy=selectingBand||modePrompt||modeReadbackPending||wifiOffAttempts>0||(!running.isEmpty()&&!readerBusy());
         const bool ready=available&&!busy;
         const bool hotspotAvailable=available&&apMayStart();
         const bool canUseHotspot=ready&&hotspotAvailable;
@@ -787,13 +812,15 @@ class ApplianceSettings : public QObject {
         hotspotBand->setEnabled(canUseHotspot&&!active);
         hotspotBandWheel->setEnabled(hotspotBand->isEnabled());
         for(auto *editor:hotspotEditors)editor->setEnabled(ready&&!active);
-        const int bandIndex=hotspotBand->findData(wireless["hotspot_band"].toString("2.4"));
+        const auto shownBand=!savingHotspotBand.isEmpty()?savingHotspotBand:
+            !pendingHotspotBand.isEmpty()?pendingHotspotBand:wireless["hotspot_band"].toString("2.4");
+        const int bandIndex=hotspotBand->findData(shownBand);
         syncingHotspotBand=true;
         hotspotBand->setCurrentIndex(qMax(0,bandIndex));
         syncingHotspotBand=false;
-        const bool showingHotspotProgress=!modeGoal.isEmpty()||modeReadbackPending||running.startsWith("hotspot");
+        const bool showingHotspotProgress=selectingBand||!modeGoal.isEmpty()||modeReadbackPending||running.startsWith("hotspot");
         const QString hotspotStatus=running.startsWith("hotspot")&&!hotspotFailure->isHidden()?QString("操作失败"):
-            showingHotspotProgress?wirelessProgress:
+            selectingBand?QString("正在保存热点设置…"):showingHotspotProgress?wirelessProgress:
             !hotspotAvailable?(wireless.contains("interface")?QString("不可用"):QString("正在检查无线接口…")):
             active?QString("已开启"):QString("未开启");
         hotspotProgress->setText(hotspotStatus);
@@ -1487,6 +1514,7 @@ public:
         hotspotBand->setEnabled(false);hotspotBand->hide();
         auto *bandWheel=hotspotBandWheel=new OptionWheel("热点频段",hotspotBand);
         bandWheel->setObjectName("settingsOptionWheel");
+        bandWheel->settleBeforeCommit();
         bandWheel->setEnabled(false);
         connect(hotspotBand,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
             if(!syncingHotspotBand&&!requestHotspotBand(hotspotBand->itemData(index).toString()))syncWireless();

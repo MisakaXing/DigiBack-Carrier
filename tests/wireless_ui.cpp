@@ -154,9 +154,13 @@ if command in ("hotspot-start", "hotspot-stop", "wifi-radio"):
     state["role"] = ("hotspot" if command == "hotspot-start" else
                      "station" if request.get("enabled") else "off")
     (base / "state").write_text(json.dumps(state))
-elif command == "hotspot-save" and (base / "fail").exists():
-    print(json.dumps({"error":"Fixture rejected save"}))
-    sys.exit(0)
+elif command == "hotspot-save":
+    if (base / "fail").exists():
+        print(json.dumps({"error":"Fixture rejected save"}))
+        sys.exit(0)
+    if not (base / "stale-band-readback").exists():
+        state["band"] = request.get("band", state.get("band", "5"))
+        (base / "state").write_text(json.dumps(state))
 elif command == "wifi-connect":
     state["connected"] = request["ssid"]
     (base / "state").write_text(json.dumps(state))
@@ -173,7 +177,7 @@ if state.get("empty_scan") or (command == "wifi-status" and state.get("omit_stat
 print(json.dumps({"interface":state.get("interface", "wlan0"), "wifi_enabled":station,
                   "device_state":state.get("device_state","disconnected"),
                   "hotspot_supported":state.get("supported", True), "hotspot_active":active,
-                   "hotspot_band":"5", "hotspot_ssid":"Fixture AP", "status":state.get("status", state["role"]),
+                   "hotspot_band":state.get("band","5"), "hotspot_ssid":"Fixture AP", "status":state.get("status", state["role"]),
                   "connected_ssid":connected if station else "",
                   "station_uuid":"connected" if station and connected else "",
                    "networks":networks,
@@ -502,15 +506,48 @@ void hotspotRecoveryTest(){
           "stopping the hotspot unlocks its settings");
 
     f.hold("wifi-status",[&]{f.settings.selected("无线");});
-    band->setCurrentIndex(band->findData("2.4"));
-    check(!f.get("mutations").contains("hotspot-save")&&band->currentData()=="5",
-          "inactive band selection during polling waits without showing an unverified band");
+    QList<QString> visited;
+    QObject watch;
+    QObject::connect(band,QOverload<int>::of(&QComboBox::currentIndexChanged),&watch,[&](int){visited<<band->currentData().toString();});
+    const auto choose24=[&]{QTest::mouseClick(wheel,Qt::LeftButton,Qt::NoModifier,QPoint(wheel->width()/2,wheel->height()/6));};
+    choose24();
+    check(band->currentData()=="5"&&wheel->isEnabled()&&!progress->text().contains("正在保存"),
+          "wheel starts settling before the save can lock it");
+    until([&]{return !wheel->isEnabled();},"settled choice locks during polling");
+    check(!f.get("mutations").contains("hotspot-save")&&band->currentData()=="2.4"&&
+          progress->text()=="正在保存热点设置…"&&state()==Mark::Loading,
+          "pending choice stays displayed and grey while the read is in flight");
     f.hold("hotspot-save",[]{});
-    check(state()==Mark::Loading&&!band->isEnabled(),"one queued inactive band selection reaches the helper");
+    check(band->currentData()=="2.4"&&!wheel->isEnabled()&&visited==QList<QString>{"2.4"},
+          "dispatching the queued write never returns to the old band");
     f.put("fail","1");
     f.release();
     until([&]{return failed("Fixture rejected save")&&band->isEnabled();},"failed inactive save restores controls");
-    check(!ap->isChecked()&&band->currentData()=="5","failed inactive save leaves the original band");
+    check(!ap->isChecked()&&visited==QList<QString>{"2.4","5"},"only a failed save can restore the previous band");
+    f.remove("fail");
+    visited.clear();
+    f.hold("hotspot-save",choose24);
+    check(band->currentData()=="2.4"&&!wheel->isEnabled()&&visited==QList<QString>{"2.4"}&&
+          progress->text()=="正在保存热点设置…","direct save keeps the new choice grey and does not jump back");
+    const auto slotColor=[&]{return wheel->grab().toImage().pixelColor(20,wheel->height()/2);};
+    for(bool light:{false,true}){
+        f.setAppearance(light,QSize(1920,1080));
+        check(slotColor()==QColor(light?"#e8ebf0":"#313740"),"the settled wheel paints a grey slot while saving");
+    }
+    QTest::keyClick(wheel,Qt::Key_Down);
+    check(band->currentData()=="2.4","another gesture cannot change the band while saving");
+    f.release();
+    until([&]{return wheel->isEnabled()&&progress->text()=="未开启";},"successful save unlocks controls");
+    for(bool light:{false,true}){
+        f.setAppearance(light,QSize(1920,1080));
+        check(slotColor()==QColor(light?"#e0ecfc":"#304d70"),"successful save restores the enabled slot color");
+    }
+    check(visited==QList<QString>{"2.4"}&&band->currentData()=="2.4"&&card->isHidden()&&!ap->isChecked(),
+          "successful save finishes on the same frequency without restarting the hotspot");
+    f.put("stale-band-readback","1");
+    QTest::keyClick(wheel,Qt::Key_Down);
+    until([&]{return failed("未能确认热点频段已保存，请重试")&&wheel->isEnabled();},"stale success readback is treated as a failure");
+    check(band->currentData()=="2.4","mismatched readback restores the confirmed band");
     qInfo("Hotspot recovery: redacted error, delayed readback, polling, navigation, retry, settings lock, and failed stop verified.");
 }
 
@@ -961,6 +998,7 @@ int main(int argc,char **argv){
         const QByteArray scenario=argv[1];
         if(scenario=="switch")switchTest();
         else if(scenario=="roles"){roleTest();hotspotRecoveryTest();missingHardwareTest();}
+        else if(scenario=="hotspot")hotspotRecoveryTest();
         else if(scenario=="selection")selectionTest();
         else if(scenario=="keyboard"){capacityAndHierarchyTest();keyboardTest();}
         else if(scenario=="list-motion")listMotionTest();

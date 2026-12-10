@@ -7,7 +7,8 @@ class OptionWheel final : public QWidget {
     QComboBox *source;
     QPushButton *applyButton;
     qreal position, startPosition=0, startY=0, lastY=0;
-    bool dragging=false;
+    bool dragging=false,commitAfterSnap=false;
+    int deferredIndex=-1;
     QVariantAnimation snap;
     const int pitch;
     bool available() const {return source->count()>0 && source->isEnabled() && (!applyButton||applyButton->isEnabled());}
@@ -16,21 +17,26 @@ class OptionWheel final : public QWidget {
             source->model()->index(index,source->modelColumn())).testFlag(Qt::ItemIsEnabled);
     }
     qreal bounded(qreal value) const {return qBound(0.,value,qreal(qMax(0,source->count()-1)));}
-    void start(qreal y){if(!available())return;snap.stop();startY=lastY=y;startPosition=position;dragging=true;}
+    void start(qreal y){if(!available()||deferredIndex>=0)return;snap.stop();startY=lastY=y;startPosition=position;dragging=true;}
     void moveFinger(qreal y){lastY=y;position=bounded(startPosition+(startY-y)/pitch);update();}
     void select(int index){
         dragging=false;
         index=qRound(bounded(index));
-        if(available() && selectable(index)
-           && index!=source->currentIndex()){
-            source->setCurrentIndex(index);
-            if(applyButton)applyButton->click();
+        if(deferredIndex>=0)return;
+        if(available() && selectable(index) && index!=source->currentIndex()){
+            if(commitAfterSnap)deferredIndex=index;
+            else{
+                source->setCurrentIndex(index);
+                if(applyButton)applyButton->click();
+            }
         }
         snap.stop();snap.setDuration(TouchMotion::duration(125,50));
-        snap.setStartValue(position);snap.setEndValue(qreal(qMax(0,source->currentIndex())));snap.start();
+        snap.setStartValue(position);
+        snap.setEndValue(qreal(deferredIndex>=0?deferredIndex:qMax(0,source->currentIndex())));
+        snap.start();
     }
     void step(int direction){
-        if(!available())return;
+        if(!available()||deferredIndex>=0)return;
         for(int i=source->currentIndex()+direction;i>=0&&i<source->count();i+=direction)
             if(selectable(i)){select(i);return;}
     }
@@ -52,8 +58,25 @@ public:
         connect(combo->model(),&QAbstractItemModel::dataChanged,this,[this]{update();});
         snap.setDuration(125);snap.setEasingCurve(QEasingCurve::OutCubic);
         connect(&snap,&QVariantAnimation::valueChanged,this,[this](QVariant v){position=v.toReal();update();});
-        connect(combo,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int i){setAccessibleDescription(source->currentText());if(!dragging && !applying){snap.stop();position=qMax(0,i);update();}});
+        connect(&snap,&QVariantAnimation::finished,this,[this]{
+            if(deferredIndex<0)return;
+            const int i=deferredIndex;deferredIndex=-1;
+            if(available()&&selectable(i)){
+                source->setCurrentIndex(i);
+                if(applyButton)applyButton->click();
+            }else{
+                position=qMax(0,source->currentIndex());
+                update();
+            }
+        });
+        connect(combo,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int i){
+            setAccessibleDescription(source->currentText());
+            if(!dragging && !applying){deferredIndex=-1;snap.stop();position=qMax(0,i);update();}
+        });
     }
+    // Persistent settings may disable the model while saving. Settle first
+    // so the enabled wheel finishes its move before the write can lock it.
+    void settleBeforeCommit(){commitAfterSnap=true;}
 protected:
     bool applying=false;
     void commit(qreal y){applying=true;finish(y);applying=false;}
@@ -98,7 +121,7 @@ protected:
             if(!points.isEmpty())lastY=mapFromGlobal(points.first().screenPos().toPoint()).y();
 #endif
             if(e->type()==QEvent::TouchCancel||points.size()>1){
-                dragging=false;position=qMax(0,source->currentIndex());update();
+                dragging=false;if(deferredIndex<0){position=qMax(0,source->currentIndex());update();}
             }else if(e->type()==QEvent::TouchBegin&&!points.isEmpty()){
                 start(lastY);
             }else if(e->type()==QEvent::TouchEnd){
