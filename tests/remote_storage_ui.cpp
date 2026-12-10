@@ -71,7 +71,16 @@ elif cmd == "remote-browse":
     else:
         raise AssertionError(data)
 elif cmd == "remote-conflicts":
-    result = dict(conflicts=[], can_replace=False)
+    if os.getenv("PHASEONE_TEST_CONFLICT"):
+        require_untouched = not (root/"sent").exists()
+        assert require_untouched
+        with (root/"conflict-checks").open("a") as log:
+            log.write(data["folder"] + "\n")
+        result = dict(conflicts=[dict(name="客户的超长照片文件名"*14+".IIQ",token="a"*64),
+                                 dict(name="portrait.jpg",token="b"*64)],
+                      can_replace=True, replace_reason="后台声明可以替换")
+    else:
+        result = dict(conflicts=[], can_replace=False)
 elif cmd == "remote-send":
     (root/"sent").write_text(json.dumps(data))
     for n in (0,512,1024):
@@ -84,6 +93,12 @@ else:
 print(json.dumps(result))
 )PY");
     helper.close();
+    const bool conflictRun=qEnvironmentVariableIsSet("PHASEONE_TEST_CONFLICT");
+    if(conflictRun){
+        QFile saved(scratch.filePath("saved"));
+        require(saved.open(QIODevice::WriteOnly),"preseed existing remote profile");
+        saved.write("{}");
+    }
     const bool cancelRun=qEnvironmentVariableIsSet("PHASEONE_TEST_REMOTE_CANCEL");
     const bool fail=qEnvironmentVariableIsSet("PHASEONE_TEST_REMOTE_FAILURE");
     if(fail){QFile marker(scratch.filePath("fail"));require(marker.open(QIODevice::WriteOnly),"failure fixture");}
@@ -106,7 +121,7 @@ print(json.dumps(result))
     owner.show();
     // Production modal: sample actual geometry across both directions. A cast,
     // timer completion, or visible destination alone would miss a hard cut.
-    {
+    if(!conflictRun){
         TouchSettings::CardDialog card(&owner,"Entry / return",560,false);
         QSet<int> entering,leaving; int completed=0;
         QObject::connect(&card,&QDialog::finished,[&]{++completed;});
@@ -121,6 +136,7 @@ print(json.dumps(result))
     }
     AlbumShare sharing(&owner);
     int protocolPass=0;bool pickerOpened=false;
+    int conflictVisits=0;bool cancelledConflict=false;
     int step=0;bool retried=false,askedKeyboard=false;int editorPhase=0;QElapsedTimer fast, focusWindow;
     int closedPanelY=-1, closedDockBottom=-1;
     QTimer driver;
@@ -164,7 +180,7 @@ print(json.dumps(result))
         }
         if(step==0&&d->windowTitle().startsWith("共享 ")){
             for(auto *c:d->findChildren<QCheckBox*>())if(c->text()=="包含 RAW")c->setChecked(true);
-            press("发送到远程存储");
+            if(press("发送到远程存储")&&conflictRun)step=4;
         }else if(step==1&&page=="servers"&&text().contains("设置")){
             press("remoteManage");
         }else if(step==2&&page=="manage"){
@@ -349,6 +365,7 @@ print(json.dumps(result))
             tap(list->viewport(),list->visualItemRect(list->item(1)).center());
             require(list->currentRow()==1,"touching green row selects it without auto-browsing");
             require(button(d,"remoteTest")->isEnabled(),"green row remains testable");
+            require(button(d,"remoteBrowse")->text()=="打开远程存储","server chooser action uses the remote-storage label");
             require(button(d,"remoteBrowse")->isEnabled(),"green selection enables primary folder action");
             const bool light=qEnvironmentVariableIsSet("PHASEONE_TEST_LIGHT");
             const QColor surface(light?"#f9fbfe":"#22272f");
@@ -376,6 +393,33 @@ print(json.dumps(result))
                 const auto capture=qEnvironmentVariable("PHASEONE_TEST_REMOTE_CAPTURE");
                 if(!capture.isEmpty())d->grab().save(capture+"/folders.png");
                 press("remoteChooseFolder");}
+        }else if(conflictRun&&step==7&&page=="conflicts"){
+            if(conflictVisits==1&&!cancelledConflict)return;
+            require(!QFile::exists(scratch.filePath("sent")),"preflight/cancel must not write");
+            const auto visible=d->findChildren<QPushButton*>();
+            int count=0;
+            for(auto *b:visible)if(b->isVisible())++count;
+            auto *cancel=button(d,"remoteConflictCancel"),*copy=button(d,"remoteConflictCopy");
+            require(count==2&&cancel&&copy&&!button(d,"remoteConflictReplace"),"backend can_replace never exposes Replace");
+            require(cancel->parentWidget()==copy->parentWidget(),"both actions in one card surface");
+            for(auto *b:{copy,cancel}){
+                auto bounds=QRect(b->mapTo(d,QPoint()),b->size());
+                require(d->rect().contains(bounds)&&b->visibleRegion().contains(b->rect()),
+                        "long basename does not obscure either action");
+            }
+            auto *nameList=d->findChild<QListWidget*>("remoteConflictNames");
+            require(nameList&&nameList->textElideMode()==Qt::ElideMiddle&&nameList->count()==2,"long names elide inside bounded list");
+            require(text().contains("原文件不变"),"clear promise that originals remain untouched");
+            ++conflictVisits;
+            if(conflictVisits==1){cancel->click();return;}
+            const auto shot=qEnvironmentVariable("PHASEONE_TEST_CONFLICT_RENDER");
+            if(!shot.isEmpty())require(d->grab().save(shot),"conflict screenshot saved");
+            step=8;copy->click();step=7;
+        }else if(conflictRun&&step==7&&page=="folders"&&conflictVisits==1&&!cancelledConflict){
+            auto *save=button(d,"remoteChooseFolder");
+            if(!save||!save->isEnabled())return;
+            require(!QFile::exists(scratch.filePath("sent")),"cancel returns to folder without upload");
+            cancelledConflict=true;save->click();
         }else if(step==7&&button(d,"开始发送")){
             require(text().contains("客户交付"),"confirmation names the selected folder");
             press("开始发送");
@@ -426,6 +470,13 @@ print(json.dumps(result))
     require(step==8&&sent.open(QIODevice::ReadOnly),"share sent only after confirmation");
     const auto result=QJsonDocument::fromJson(sent.readAll()).object();
     require(result.value("server")=="nas"&&result.value("folder")=="客户交付","RPC carries exact profile and folder");
+    if(conflictRun){
+        QFile checks(scratch.filePath("conflict-checks"));
+        require(conflictVisits==2&&cancelledConflict&&checks.open(QIODevice::ReadOnly)&&
+                checks.readAll().count('\n')==2,"save click checks twice across cancel/retry");
+        require(result["conflict_policy"]=="copy"&&!result.contains("approved_conflicts"),
+                "copy sent without replacement token or approval");
+    }
     require(result.value("raw").toBool()&&result.value("selected").toArray().size()==1,"original file selection and RAW retained");
     auto *outcome=QApplication::activeModalWidget();
     auto *mark=outcome?outcome->findChild<QWidget*>("operationMark"):nullptr;

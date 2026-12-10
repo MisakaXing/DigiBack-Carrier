@@ -554,33 +554,55 @@ private:
 #ifdef PHASEONE_REMOTE_FOLDER_FIXTURE
     friend struct RemoteFolderUiFixture;
 #endif
-    QString remoteConflictChoice(QWidget *parent,const QJsonObject &plan){
-        RemoteDialog prompt(parent,"发现同名文件");remoteCard(prompt,"conflicts");
-        const auto rows=plan["conflicts"].toArray();
-        const bool replaceAllowed=plan["can_replace"].toBool(false);
-        auto *intro=remoteLabel(QString("目标目录已有 %1 个同名文件。请选择如何处理；未选择前不会发送。").arg(rows.size()));
-        prompt.body->addWidget(intro);
-        auto *names=remoteList(prompt);names->setObjectName("remoteConflictNames");
-        names->setSelectionMode(QAbstractItemView::NoSelection);names->setFocusPolicy(Qt::NoFocus);
+    bool confirmRemoteCopies(QWidget *parent,const QJsonArray &rows){
+        using namespace TouchSettings;
+        const bool compact=owner->height()<850,light=lightTheme(owner);
+        CardDialog prompt(parent,"发现同名文件",compact?960:1180,false);
+        prompt.setProperty("remotePage","conflicts");
+        prompt.setProperty("albumDialog",true);
+        prompt.setStyleSheet(QString(
+            "QWidget#dialogCard{background:%1;border:1px solid %2;border-radius:32px;}"
+            "QLabel{color:%3;}QLabel#cardHeading{font-size:%4px;font-weight:650;}"
+            "QLabel#conflictSummary,QLabel#conflictNote{font-size:%5px;}"
+            "QListWidget#remoteConflictNames{background:%6;color:%3;border:1px solid %2;border-radius:19px;font-size:%7px;outline:0;padding:8px;}"
+            "QListWidget#remoteConflictNames::item{padding:0 14px;}"
+            "QPushButton#remoteConflictCopy,QPushButton#remoteConflictCancel{font-size:%8px;font-weight:650;border-radius:24px;border:2px solid %2;}"
+            "QPushButton#remoteConflictCancel{background:%6;color:%3;}"
+            "QPushButton#remoteConflictCancel:pressed{background:%9;}"
+            "QPushButton#remoteConflictCopy{background:%10;color:white;border-color:transparent;}"
+            "QPushButton#remoteConflictCopy:pressed{background:#0556ad;}"
+            "QPushButton#remoteConflictCopy:focus,QPushButton#remoteConflictCancel:focus{border-color:%11;}")
+            .arg(light?"#f9fbfe":"#22272f",light?"#c9d6e6":"#435161",light?"#18212b":"#f2f4f6")
+            .arg(compact?40:48).arg(compact?27:32)
+            .arg(light?"#edf2f7":"#303a47").arg(compact?24:28).arg(compact?31:34)
+            .arg(light?"#dce7f2":"#3a4859",light?"#0865c4":"#0868cf",light?"#074f9e":"#82c2ff"));
+        prompt.body->setContentsMargins(compact?32:44,compact?26:38,compact?32:44,compact?30:42);
+        prompt.body->setSpacing(compact?14:20);
+        auto *summary=new QLabel(QString("目标文件夹里已有 %1 个同名文件").arg(rows.size()));
+        summary->setObjectName("conflictSummary");prompt.body->addWidget(summary);
+        auto *names=remoteList(prompt);names->setObjectName("remoteConflictNames");names->setSpacing(0);
+        names->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
+        names->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        names->setTextElideMode(Qt::ElideMiddle);
+        names->setSelectionMode(QAbstractItemView::NoSelection);
+        names->setFocusPolicy(Qt::NoFocus);
+        const int rowHeight=compact?45:52;
+        names->setFixedHeight(qMin(4,qMax(1,int(rows.size())))*rowHeight+20);
         for(const auto &v:rows){
             const auto name=v.toObject()["name"].toString();auto *i=new QListWidgetItem(name,names);
-            i->setToolTip(name.toHtmlEscaped());i->setSizeHint(QSize(0,42));
+            i->setToolTip(name.toHtmlEscaped());i->setSizeHint(QSize(0,rowHeight));
         }
-        prompt.body->addWidget(names,1);
-        auto *note=remoteLabel(replaceAllowed?
-            QString("替换只影响本次列出的文件。创建副本会保留原文件，在扩展名前依次加上「副本1」「副本2」…"):
-            plan["replace_reason"].toString("此连接不能安全替换现有文件。创建副本会保留原文件。"));
-        prompt.body->addWidget(note);
-        auto *actions=new QHBoxLayout;prompt.pinActions(actions);
+        prompt.body->addWidget(names);
+        auto *note=new QLabel("创建副本会给新文件加上「副本1」等后缀。\n原文件不变。");
+        note->setObjectName("conflictNote");note->setWordWrap(true);prompt.body->addWidget(note);
+        auto *actions=new QHBoxLayout;actions->setSpacing(compact?14:20);prompt.body->addLayout(actions);
         auto *cancel=remoteButton(actions,"取消","remoteConflictCancel");
-        auto *replace=remoteButton(actions,"替换","remoteConflictReplace");
         auto *copy=remoteButton(actions,"创建副本","remoteConflictCopy",true);
-        replace->setProperty("dialogDanger",true);replace->setEnabled(replaceAllowed);
-        QString choice;
+        for(auto *button:{cancel,copy}){button->setMinimumHeight(compact?92:108);button->setAutoDefault(false);}
+        cancel->setFocus();
         connect(cancel,&QPushButton::clicked,&prompt,&QDialog::reject);
-        connect(replace,&QPushButton::clicked,&prompt,[&]{if(replaceAllowed){choice="replace";prompt.accept();}});
-        connect(copy,&QPushButton::clicked,&prompt,[&]{choice="copy";prompt.accept();});
-        return prompt.exec()==QDialog::Accepted?choice:QString();
+        connect(copy,&QPushButton::clicked,&prompt,&QDialog::accept);
+        return prompt.exec()==QDialog::Accepted;
     }
     bool pickRemoteFolder(const QJsonObject &server,QJsonObject &data,QString &shown){
         using namespace TouchSettings;
@@ -605,7 +627,7 @@ private:
         connect(back,&QPushButton::clicked,&d,&QDialog::reject);
         QObject requestScope;
         QString current,attempt;int generation=0;QPointer<QProcess> activeBrowse,activeConflict;
-        QJsonObject conflictPlan;QString conflictChoice;
+        bool copyConflicts=false;
         auto scopedPath=[&](const QString &relative){QString base=server["directory"].toString("/");
             if(server["protocol"]=="smb"&&!server["share"].toString().isEmpty())
                 base="/"+server["share"].toString()+(base.startsWith('/')?base:"/"+base);
@@ -617,7 +639,7 @@ private:
             attempt=relative;int token=++generation;
             if(activeBrowse&&activeBrowse->state()!=QProcess::NotRunning)activeBrowse->kill();
             if(activeConflict&&activeConflict->state()!=QProcess::NotRunning)activeConflict->kill();
-            conflictPlan={};conflictChoice.clear();
+            copyConflicts=false;
             path->setPath(server["name"].toString()+"  ›  "+scopedPath(relative));ok->setEnabled(false);
             ready=false;clearChoice();create->setEnabled(false);list->clear();refresh->setEnabled(false);status->setStyleSheet({});status->setText("正在读取文件夹…");
             up->setEnabled(!relative.isEmpty());root->setEnabled(!relative.isEmpty());
@@ -705,7 +727,7 @@ private:
                 open->setEnabled(!busy&&!chosen.isEmpty());
             };
             setChecking(true);
-            conflictPlan={};conflictChoice.clear();
+            copyConflicts=false;
             status->setStyleSheet({});status->setText("正在检查同名文件…");
             QJsonObject check=data;check["server"]=server["id"];check["folder"]=location;
             activeConflict=request(&requestScope,"remote-conflicts",check,[&,token,location,hint,setChecking](QJsonObject plan){
@@ -714,7 +736,7 @@ private:
                 bool valid=plan["conflicts"].isArray()&&rows.size()<=4000;
                 for(const auto &v:rows){
                     const auto o=v.toObject();
-                    if(o["name"].toString().isEmpty()||(plan["can_replace"].toBool()&&o["token"].toString().isEmpty())){valid=false;break;}
+                    if(o["name"].toString().isEmpty()){valid=false;break;}
                 }
                 if(plan.contains("error")||!valid){
                     status->setStyleSheet("color:#d34f4f");
@@ -722,12 +744,11 @@ private:
                     setChecking(false);return;
                 }
                 if(!rows.isEmpty()){
-                    const auto policy=remoteConflictChoice(&d,plan);
+                    const bool copy=confirmRemoteCopies(&d,rows);
                     if(generation!=token||!d.isVisible()||d.property("sheetLeaving").toBool())return;
-                    if(policy.isEmpty()){status->setText(hint);setChecking(false);return;}
-                    conflictChoice=policy;
+                    if(!copy){status->setText(hint);setChecking(false);return;}
+                    copyConflicts=true;
                 }
-                conflictPlan=std::move(plan);
                 d.accept();
             });
         });
@@ -737,9 +758,7 @@ private:
         if(decision!=QDialog::Accepted)return false;
         data["server"]=server["id"];data["folder"]=current;
         data.remove("conflict_policy");data.remove("approved_conflicts");
-        if(!conflictChoice.isEmpty()){
-            data["conflict_policy"]=conflictChoice;data["approved_conflicts"]=conflictPlan["conflicts"];
-        }
+        if(copyConflicts)data["conflict_policy"]="copy";
         shown=server["name"].toString()+" · "+scopedPath(current);return true;
     }
     struct RemoteProbe { QString state,reason; quint64 version=0; };
@@ -760,7 +779,7 @@ public:
             auto *test=remoteButton(bar,"测试","remoteTest"),
                  *del=remoteButton(bar,"移除","remoteRemove"),*edit=remoteButton(bar,"编辑","remoteEdit"),
                  *add=remoteButton(bar,manage?"添加远程存储":"存储设置","remoteManage",manage);
-            auto *browseButton=remoteButton(bar,"打开文件夹","remoteBrowse",true);
+            auto *browseButton=remoteButton(bar,"打开远程存储","remoteBrowse",true);
             browseButton->setVisible(!manage);browseButton->setEnabled(false);
             if(!manage){del->hide();edit->hide();}
             add->setEnabled(true);del->setEnabled(false);edit->setEnabled(false);test->setEnabled(false);
@@ -935,7 +954,6 @@ public:
                 remoteOrigin=selected["name"].toString()+" · "+base;if(!remoteOrigin.endsWith('/'))remoteOrigin+='/';
                 QString message="目的地："+shown;
                 if(data["conflict_policy"]=="copy")message+="\n同名文件：保留原件，创建副本。";
-                if(data["conflict_policy"]=="replace")message+="\n同名文件：仅替换已确认的文件。";
                 if(protocol=="ftp"||protocol=="ftps")message+="\n将在所选目录内新建 DigiBack 批次文件夹。";
                 launch("remote-send","发送到远程存储","开始发送",message,data);return;}
         }

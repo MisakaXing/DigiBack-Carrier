@@ -112,7 +112,7 @@ print(json.dumps(out))
         });
         poll.start(30);QTimer::singleShot(12000,&owner,[&]{qCritical("stuck at %d",phase);std::exit(3);});
         check(share.pickRemoteFolder({{"id","nas"},{"name","NAS"},{"directory","/"},{"protocol","smb"}},data,shown),"selected result");
-        check(phase==8&&data["folder"]=="Shoot/Day 2"&&data["conflict_policy"]=="copy"&&data["approved_conflicts"].toArray().size()==1,"new folder kept selected");return 0;
+        check(phase==8&&data["folder"]=="Shoot/Day 2"&&data["conflict_policy"]=="copy"&&!data.contains("approved_conflicts"),"new folder retained and copy cannot authorize replacement");return 0;
     }
 };
 int main(int argc,char **argv){QApplication app(argc,argv);return RemoteFolderUiFixture::run(app.arguments().contains("light"),app.arguments().contains("compact"));}

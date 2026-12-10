@@ -46,18 +46,18 @@ print(json.dumps(out))
             }else if((phase==1||phase==3)&&page=="conflicts"){
                 check(sawChecking[(phase-1)/2],"only a Save click starts a visible check");
                 auto *no=button("remoteConflictCancel"),*overwrite=button("remoteConflictReplace"),*copy=button("remoteConflictCopy");
-                check(no&&overwrite&&copy&&overwrite->isEnabled()==replace,"replacement availability");
-                for(auto *b:{no,overwrite,copy}){
+                check(no&&!overwrite&&copy,"Replace absent irrespective of backend capability");
+                for(auto *b:{no,copy}){
                     check(b->isVisible()&&d->rect().contains(QRect(b->mapTo(d,QPoint()),b->size())),"visible pinned conflict actions");
                 }
                 ++phase;
-                (phase==2?no:replace?overwrite:copy)->click();
+                (phase==2?no:copy)->click();
             }
         });
         poll.start(20);QTimer::singleShot(10000,&owner,[&]{qCritical("stuck at %d",phase);std::exit(3);});
         check(share.pickRemoteFolder({{"id","nas"},{"name","NAS"},{"directory","/"},{"protocol","webdav"}},data,shown),"selected result");
-        check(sawChecking[0]&&sawChecking[1]&&phase==4&&data["conflict_policy"]==QString(replace?"replace":"copy"),"save rechecks after cancel and preserves final policy");
-        check(data["approved_conflicts"].toArray().first().toObject()["name"]==QString("a.jpg"),"approved exact conflict");
+        check(sawChecking[0]&&sawChecking[1]&&phase==4&&data["conflict_policy"]==QString("copy"),"save rechecks after cancel and preserves final policy");
+        check(!data.contains("approved_conflicts"),"copy never forwards approval tokens");
     }
 };
 int main(int argc,char **argv){
