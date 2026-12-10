@@ -11,6 +11,9 @@
 #include <algorithm>
 
 class AlbumShare final : public QObject {
+#ifdef PHASEONE_ALBUM_SHARE_FIXTURE
+    friend struct AlbumShareFixture;
+#endif
     QProcess process;
     QPointer<TouchSettings::OperationDialog> operation;
     QPointer<QDialog> download;
@@ -93,12 +96,25 @@ public:
         return QPixmap::fromImage(image);
     }
 private:
+    static void styleSharePage(QDialog &dialog){
+        const bool light=TouchSettings::lightTheme(dialog.parentWidget());
+        dialog.setStyleSheet(dialog.styleSheet()+QStringLiteral(
+            "QFrame#shareSource{background:%1;border:1px solid %2;border-radius:22px;}"
+            "QFrame#shareStep{background:%3;border:1px solid %2;border-radius:22px;}"
+            "QLabel#shareSourceText,QLabel#shareStepTitle{color:%4;font-weight:650;background:transparent;}"
+            "QLabel#shareFieldName,QLabel#shareRouteSubtitle{color:%5;background:transparent;}"
+            "QPushButton#shareRoute{text-align:left;padding:0 24px;border-radius:20px;}"
+            "QPushButton#shareRoute[minor=true]{background:transparent;}"
+            "QPushButton#shareRoute[described=true]{padding-bottom:30px;}"
+        ).arg(light?"#e7f1ff":"#203954",light?"#c9d6e6":"#435161",light?"#edf2f7":"#303a47",
+              light?"#18212b":"#f2f4f6",light?"#536577":"#b8c8d7"));
+    }
     static QWidget *shareStep(const QString &title,const QJsonArray &matrix,int size,
                              const QList<QPair<QString,QString>> &fields,bool links){
         auto *card=new QFrame;
         card->setObjectName("shareStep");
         auto *layout=new QVBoxLayout(card);
-        layout->setContentsMargins(26,20,26,20);
+        layout->setContentsMargins(22,16,22,16);
         layout->setSpacing(10);
         auto *heading=new QLabel(title,card);
         heading->setObjectName("shareStepTitle");
@@ -123,8 +139,11 @@ private:
             value->setTextFormat(Qt::PlainText);
             value->setTextInteractionFlags(Qt::TextSelectableByMouse);
             value->setWordWrap(true);
-            layout->addWidget(label);
-            layout->addWidget(value);
+            auto *field=new QHBoxLayout;
+            field->setSpacing(12);
+            label->setWordWrap(false);
+            field->addWidget(label,0,Qt::AlignTop);field->addWidget(value,1,Qt::AlignTop);
+            layout->addLayout(field);
         }
         layout->addStretch();
         return card;
@@ -133,6 +152,7 @@ private:
         if(!operation||download)return;
         auto *dialog=new TouchSettings::CardDialog(owner,"发送到智能设备",1320);
         dialog->setProperty("albumDialog",true);
+        styleSharePage(*dialog);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setWindowModality(Qt::ApplicationModal);
         download=dialog;
@@ -142,16 +162,16 @@ private:
         dialog->body->addWidget(hint);
         auto *columns=new QHBoxLayout;
         columns->setSpacing(18);
-        const int qrSize=qBound(190,owner->width()/6,312);
+        const int qrSize=owner->height()<850?184:qBound(190,owner->width()/6,280);
         columns->addWidget(shareStep("1. 加入热点",data["wifi_qr"].toArray(),qrSize,
-            {{"热点名称",data["ssid"].toString()},{"密码",data["password"].toString()}},false),1);
+            {{"热点名称",data["ssid"].toString()},{"热点密码",data["password"].toString()}},false),1);
         columns->addWidget(shareStep("2. 下载照片",data["qr"].toArray(),qrSize,
             {{"下载地址",data["url"].toString()},{"备用地址",data["ip_url"].toString()}},true),1);
         dialog->body->addLayout(columns);
         auto *stop=control("结束共享");
         stop->setProperty("dialogCancel",true);
         connect(stop,&QPushButton::clicked,dialog,&QDialog::accept);
-        dialog->body->addWidget(stop);
+        auto *footer=new QHBoxLayout;footer->addWidget(stop);dialog->pinActions(footer);
         connect(dialog,&QDialog::finished,this,[this]{
             download.clear();
             if(jobRunning)process.terminate();
@@ -280,26 +300,38 @@ public:
         if(selection.isEmpty()||jobRunning)return;
         filesChanged=std::move(onMove);
         using namespace TouchSettings;
-        CardDialog dialog(owner,QString("共享 %1 张照片").arg(selection.size()),820);
-        dialog.setProperty("albumDialog",true);
+        const bool compact=owner->height()<850;
+        CardDialog dialog(owner,QString("共享 %1 张照片").arg(selection.size()),compact?980:1280);
+        dialog.setProperty("albumDialog",true);styleSharePage(dialog);
         const bool hasRaw=std::any_of(selection.begin(),selection.end(),[](const QJsonValue &item){
             return !item.toObject()["raw"].toString().isEmpty();
         });
-        auto *raw=new QCheckBox("包含 RAW", &dialog);
-        raw->hide();
-        auto *toggle=new Switch(raw);
-        toggle->setEnabled(hasRaw);
-        dialog.body->addWidget(row("包含 RAW",toggle));
+        auto *raw=new QCheckBox("包含 RAW",&dialog);raw->hide();
+        auto *toggle=new Switch(raw);toggle->setEnabled(hasRaw);
+        auto *source=new QFrame;source->setObjectName("shareSource");
+        auto *sourceRow=new QHBoxLayout(source);sourceRow->setContentsMargins(20,4,16,4);
+        auto *mediumLabel=new QLabel(medium=="internal"?"机内存储":"SD 卡");
+        mediumLabel->setObjectName("shareSourceText");sourceRow->addWidget(mediumLabel,1);
+        sourceRow->addWidget(row("包含 RAW",toggle));dialog.body->addWidget(source);
         QString route;
-        const auto add=[&](const QString &title,const QString &mode){
-            auto *button=control(title);
+        const auto add=[&](const QString &title,const QString &mode,const QString &caption=QString()){
+            auto *button=control(title);button->setObjectName("shareRoute");
+            button->setProperty("minor",caption.isEmpty());button->setProperty("described",!caption.isEmpty());
+            sizeAction(button,caption.isEmpty()?(compact?60:74):(compact?80:96));
+            if(!caption.isEmpty()){
+                auto *text=new QLabel(caption,button);text->setObjectName("shareRouteSubtitle");
+                text->setAttribute(Qt::WA_TransparentForMouseEvents);text->setAttribute(Qt::WA_AcceptTouchEvents,false);
+                auto *binding=new QVBoxLayout(button);binding->setContentsMargins(24,0,24,9);
+                binding->addStretch();binding->addWidget(text);
+            }
             connect(button,&QPushButton::clicked,&dialog,[&,mode]{route=mode;dialog.accept();});
             dialog.body->addWidget(button);
         };
-        add("发送到智能设备","smart");
-        add("发送到远程存储","remote-send");
+        add("发送到智能设备","smart","手机或电脑扫码下载");
+        add("发送到远程存储","remote-send","选择已保存的服务器和目录");
         add(medium=="internal"?"移动到 SD 卡":"移动到机内存储","move");
-        auto *back=control("取消");dialog.body->addWidget(back);
+        auto *back=control("取消");sizeAction(back,compact?66:80);
+        auto *footer=new QHBoxLayout;footer->addWidget(back);dialog.pinActions(footer);
         connect(back,&QPushButton::clicked,&dialog,&QDialog::reject);
         if(dialog.exec()!=QDialog::Accepted)return;
         QJsonObject data{{"selected",selection},{"medium",medium},{"raw",raw->isChecked()}};

@@ -2,7 +2,7 @@
 
 #include "display_paths.h"
 #include "operation_feedback.h"
-#include "settings_transition.h"
+#include "settings_widgets.h"
 
 
 #include <QDateTime>
@@ -15,11 +15,26 @@
 class DiagnosticHistory final : public TouchSettings::CardDialog {
     QProcess helper;
     QTimer deadline;
-    QStackedWidget *pages;
+    QWidget *historyPane=nullptr,*detailHost=nullptr;
+    QLabel *historyStatus;
+    bool listMode() const {return width()>=980;}
+    void syncPanels(){
+        if(historyPane)historyPane->setVisible(listMode()||listing);
+        if(detailHost)detailHost->setVisible(listMode()||!listing);
+    }
+    void highlight(){
+        for(int n=0;n<reports->count();++n){
+            auto *item=reports->item(n);
+            if(auto *card=reports->itemWidget(item)){
+                card->setProperty("currentReport",!listing&&selected==item->data(Qt::UserRole).toJsonObject());
+                card->style()->unpolish(card);card->style()->polish(card);
+            }
+        }
+    }
     QListWidget *reports;
     QTextBrowser *detail;
     QJsonObject selected,report;
-    QSet<QString> expanded;
+    QSet<QString> expanded,collapsedGroups;
     QLabel *status;
     QPushButton *back;
     bool listing=true;
@@ -127,10 +142,23 @@ class DiagnosticHistory final : public TouchSettings::CardDialog {
             .arg(date.toString("yyyy-MM-dd HH:mm:ss"),mediumLabel(selected["medium"].toString()),
                  escaped(report["version"].toString("—")));
         const auto rows=report["results"].toArray();
+        html+=QString("<table width='100%' bgcolor='%1' cellspacing='0' cellpadding='10'><tr>").arg(surface);
         for(const auto &state:QStringList{"pass","skip","fail"}){
             int count=0;
             for(const auto &row:rows)if(row.toObject()["status"].toString()==state)++count;
-            html+=QString("<span style='color:%1'>●　%2 %3</span>　　 ").arg(color(state),statusLabel(state)).arg(count);
+            html+=QString("<td width='33%' align='center'><b style='color:%1'>%2</b> %3</td>")
+                .arg(color(state)).arg(count).arg(state=="fail"?"失败":state=="skip"?"跳过":"通过");
+        }
+        html+="</tr></table>";
+        const bool light=TouchSettings::lightTheme(this);
+        for(const auto &entry:rows){
+            const auto failed=entry.toObject();
+            if(failed["status"]!="fail")continue;
+            html+=QString("<table width='100%' bgcolor='%1' cellspacing='0' cellpadding='10'><tr><td>"
+                          "<b style='color:%2'>%3</b><br>%4</td></tr></table>")
+                .arg(light?"#f9e8eb":"#442a34",color("fail"),escaped(failed["name"].toString()),
+                     escaped(DisplayPaths::text(failed["detail"].toString())));
+            break;
         }
         const QStringList groups{"board","manual","external"},titles{"本机与系统","手动确认","外接设备"};
         for(int g=0;g<groups.size();++g){
@@ -138,7 +166,12 @@ class DiagnosticHistory final : public TouchSettings::CardDialog {
             for(int i=0;i<rows.size();++i){
                 auto item=rows.at(i).toObject();
                 if(item.take("group").toString()!=groups[g])continue;
-                if(first){html+="<h3>"+titles[g]+"</h3>";first=false;}
+                if(first){
+                    html+=QString("<h3><a href='entry:group-%1'>%2　%3</a></h3>")
+                        .arg(groups[g],titles[g],collapsedGroups.contains(groups[g])?"展开":"收起");
+                    first=false;
+                }
+                if(collapsedGroups.contains(groups[g]))continue;
                 const auto state=item.take("status").toString(),name=item.take("name").toString();
                 const auto summary=item.take("detail").toString();
                 html+=QString("<table width='100%' bgcolor='%1' cellspacing='0' cellpadding='12'><tr><td><b>%2</b></td>"
@@ -159,7 +192,7 @@ class DiagnosticHistory final : public TouchSettings::CardDialog {
         back->setEnabled(false);
         if(listing)reports->setEnabled(false);
         timedOut=false;
-        status->setText(listing?"正在读取诊断记录…":"正在读取报告明细…");
+        (listing?historyStatus:status)->setText(listing?"正在读取诊断记录…":"正在读取报告明细…");
         const auto path=qEnvironmentVariable("PHASEONE_DIAGNOSTICS_HELPER",
             QCoreApplication::applicationDirPath()+"/../share/tools/board-diagnostics.py");
         deadline.start(15000);
@@ -169,11 +202,10 @@ class DiagnosticHistory final : public TouchSettings::CardDialog {
     void openReport(QListWidgetItem *item){
         if(!item||!reports->isEnabled()||helper.state()!=QProcess::NotRunning)return;
         const auto entry=item->data(Qt::UserRole).toJsonObject();
-        selected=entry;report={};expanded.clear();
+        selected=entry;report={};expanded.clear();collapsedGroups.clear();
         detail->clear();
-        TouchSettings::switchPage(pages,detail);
         back->show();
-        listing=false;
+        listing=false;syncPanels();highlight();
         run({"read-report",entry["medium"].toString(),entry["name"].toString()});
     }
     void finish(bool ok){
@@ -196,7 +228,7 @@ class DiagnosticHistory final : public TouchSettings::CardDialog {
             }
         }
         if(!ok){
-            status->setText(timedOut?"读取诊断记录超时":failure.isEmpty()?"诊断记录暂不可读取":failure);
+            (listing?historyStatus:status)->setText(timedOut?"读取诊断记录超时":failure.isEmpty()?"诊断记录暂不可读取":failure);
             return;
         }
         if(!listing){
@@ -222,29 +254,36 @@ class DiagnosticHistory final : public TouchSettings::CardDialog {
             card->setObjectName("reportCard");
             card->setAttribute(Qt::WA_TransparentForMouseEvents);
             auto *line=new QHBoxLayout(card);
-            line->setContentsMargins(20,8,20,8);line->setSpacing(16);
+            line->setContentsMargins(14,8,14,8);line->setSpacing(10);
             auto *dot=new QLabel("●");
-            dot->setStyleSheet("color:"+color(state)+";font-size:27px");
+            dot->setStyleSheet("color:"+color(state)+";font-size:20px");
             line->addWidget(dot);
-            auto *title=new QLabel(date.toLocalTime().toString("yyyy-MM-dd  HH:mm:ss")+"　·　"+mediumLabel(entry["medium"].toString()));
+            auto *title=new QLabel(date.toLocalTime().toString("yyyy-MM-dd  HH:mm:ss"));
+            title->setObjectName("historyTime");
             auto *file=new QLabel(name);
-            file->setTextFormat(Qt::PlainText);file->setObjectName("panelNote");
+            file->setToolTip(name.toHtmlEscaped());
+            file->setTextFormat(Qt::PlainText);file->setObjectName("historyFilename");
             file->setMinimumWidth(0);file->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
             auto *stack=new QVBoxLayout;
-            stack->setSpacing(2);stack->addWidget(title);stack->addWidget(file);
+            stack->setSpacing(4);stack->addWidget(title);
             line->addLayout(stack,1);
             auto *badge=new QLabel(label+"　›");
-            badge->setStyleSheet("color:"+color(state));
-            line->addWidget(badge);
+            badge->setStyleSheet("color:"+color(state)+";font-size:20px;font-weight:650;");
+            auto *metadata=new QHBoxLayout;metadata->setSpacing(6);
+            auto *origin=new QLabel(mediumLabel(entry["medium"].toString()));
+            origin->setObjectName("historyFilename");
+            metadata->addWidget(origin,1);metadata->addWidget(badge,0);
+            stack->addLayout(metadata);
+            stack->addWidget(file);
             reports->setItemWidget(item,card);
         }
         const auto count=entries.isEmpty()?QString("暂无诊断报告"):QString("%1 份报告").arg(entries.size());
-        status->setText(unavailable.isEmpty()?count:count+"  ·  "+unavailable.join("、")+"暂不可用");
+        historyStatus->setText(unavailable.isEmpty()?count:count+"  ·  "+unavailable.join("、")+"暂不可用");
     }
 public:
-    explicit DiagnosticHistory(QWidget *owner):CardDialog(owner,"诊断记录",1250,false){
+    explicit DiagnosticHistory(QWidget *owner):CardDialog(owner,"诊断记录",owner->width()<1400?1240:1500,false){
         setAttribute(Qt::WA_DeleteOnClose);
-        pages=new QStackedWidget;
+
         // A masked dialog on an uncomposited X11 display must not acquire a
         // native GL child midway through a drag. Keep both pages on the same
         // backing store, including the gaps exposed by kinetic scrolling.
@@ -253,16 +292,30 @@ public:
         reports->setObjectName("diagnosticReportList");
         reports->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         reports->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        reports->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         reports->setWordWrap(true);
         reports->setSelectionMode(QAbstractItemView::NoSelection);
         const bool light=TouchSettings::lightTheme(owner);
-        const QString canvas=light?QStringLiteral("#f7f8fa"):QStringLiteral("#222224");
+        const QString canvas=light?QStringLiteral("#f9fbfe"):QStringLiteral("#22272f");
+        const QString ink=light?"#18212b":"#f2f4f6";
+        const QString edge=light?"#c9d6e6":"#435161";
+        const QString panel=light?"#edf2f7":"#303a47";
+        body->parentWidget()->setStyleSheet(QString("QWidget#dialogCard{background:%1;border:1px solid %2;border-radius:32px;}"
+            "QLabel{color:%3;} QLabel#cardHeading{font-size:44px;font-weight:650;} QLabel#diagnosticSubtitle{font-size:25px;}"
+            "QFrame#diagnosticHistoryPane{background:%4;border:1px solid %2;border-radius:24px;}"
+            "QLabel#historyLabel{font-size:29px;font-weight:650;} QLabel#historyTime{font-size:24px;font-weight:650;}"
+            "QLabel#historyStatus,QLabel#historyFilename,QLabel#diagnosticReadStatus{font-size:19px;}")
+            .arg(canvas,edge,ink,panel));
+        auto *subtitle=new QLabel("硬件自检与系统报告");subtitle->setObjectName("diagnosticSubtitle");body->addWidget(subtitle);
         reports->setSpacing(5);
         reports->setStyleSheet(QString("QListWidget{background:%3;border:0} QListWidget::item{color:transparent} "
-            "QFrame#reportCard{border-radius:16px;background:%1;border:1px solid %2}")
-            .arg(light?"#f2f4f7":"#2b3037",light?"#d8dfe7":"#424a54",canvas));
+            "QFrame#reportCard{border-radius:16px;background:%1;border:1px solid %2;}"
+            "QFrame#reportCard[currentReport=true]{background:%4;border:1px solid %5;}")
+            .arg(panel,edge,panel,light?"#e2edfc":"#254366",light?"#a9c5eb":"#6298cc"));
         detail=new QTextBrowser;
         detail->setFrameShape(QFrame::NoFrame);
+        detail->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        detail->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         detail->setStyleSheet(QString("QTextBrowser{background:%1;color:%2;border:none;font-size:29px}")
             .arg(canvas,light?"#20242a":"#f2f4f7"));
         detail->document()->setDocumentMargin(16);
@@ -272,7 +325,10 @@ public:
             if(url.scheme()!="entry")return;
             const auto id=url.path();
             const int position=detail->verticalScrollBar()->value();
-            if(expanded.contains(id))expanded.remove(id);else expanded.insert(id);
+            if(id.startsWith("group-")){
+                const auto group=id.mid(6);
+                if(collapsedGroups.contains(group))collapsedGroups.remove(group);else collapsedGroups.insert(group);
+            }else if(expanded.contains(id))expanded.remove(id);else expanded.insert(id);
             renderReport();detail->verticalScrollBar()->setValue(position);
         });
         detail->setObjectName("diagnosticReportDetail");
@@ -290,27 +346,41 @@ public:
             view->installEventFilter(this);
         }
         status=new QLabel;
-        status->setObjectName("panelNote");
+        status->setObjectName("diagnosticReadStatus");
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
-        pages->addWidget(reports);
-        pages->addWidget(detail);
-        body->addWidget(status);
-        body->addWidget(pages,1);
-        auto *footer=new QHBoxLayout;
+        auto *history=new QFrame;historyPane=history;history->setObjectName("diagnosticHistoryPane");
+        auto *listBody=new QVBoxLayout(history);listBody->setContentsMargins(12,14,12,10);
+        auto *listTitle=new QLabel("历史报告");listTitle->setObjectName("historyLabel");
+        historyStatus=new QLabel;historyStatus->setObjectName("historyStatus");historyStatus->setTextFormat(Qt::PlainText);historyStatus->setWordWrap(true);
+        listBody->addWidget(listTitle);listBody->addWidget(historyStatus);listBody->addWidget(reports,1);
+        auto *reportPane=new QWidget;
+        auto *reportBody=new QVBoxLayout(reportPane);reportBody->setContentsMargins(0,0,0,0);
+        reportBody->addWidget(status);reportBody->addWidget(detail,1);
+        status->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Maximum);
+        detail->setPlainText("请选择一份历史报告");
+        auto *panes=new QHBoxLayout;panes->setSpacing(18);
+        panes->addWidget(history,2);panes->addWidget(reportPane,4);
+        body->addLayout(panes,1);
+        // For unusually narrow screens collapse one pane, not the report content.
+        detailHost=reportPane;
+        auto *footer=new QHBoxLayout;footer->setSpacing(16);
         back=new TouchAction("返回列表");
         auto *close=new TouchAction("关闭");
-        TouchSettings::sizeAction(back,82);
-        TouchSettings::sizeAction(close,82);
+        TouchSettings::sizeAction(back,88);
+        TouchSettings::sizeAction(close,88);
+        for(auto *button:{back,static_cast<QPushButton*>(close)}){
+            const auto bg=button==close?(light?"#0865c4":"#0868cf"):panel;
+            button->setStyleSheet(QString("QPushButton{font-size:31px;font-weight:650;background:%1;color:%2;"
+                "border:1px solid %3;border-radius:23px;} QPushButton:focus{border:2px solid %4;}")
+                .arg(bg,button==close?"#ffffff":ink,edge,light?"#074f9e":"#82c2ff"));
+            footer->addWidget(button,1);
+        }
         back->hide();
-        footer->addWidget(back,1);
-        footer->addWidget(close,1);
         body->addLayout(footer);
         connect(back,&QPushButton::clicked,this,[this]{
-            TouchSettings::switchPage(pages,reports);
-            back->hide();
-            listing=true;
-            run({"list-reports"});
+            back->hide();listing=true;selected={};status->clear();detail->setPlainText("请选择一份历史报告");
+            syncPanels();highlight();run({"list-reports"});
         });
         connect(close,&QPushButton::clicked,this,&QDialog::reject);
         connect(reports,&QListWidget::itemClicked,this,[this](QListWidgetItem *item){openReport(item);});
@@ -322,6 +392,9 @@ public:
         deadline.setSingleShot(true);
         connect(&deadline,&QTimer::timeout,this,[this]{timedOut=true;helper.kill();});
         run({"list-reports"});
+    }
+    void resizeEvent(QResizeEvent *e)override{
+        CardDialog::resizeEvent(e);syncPanels();
     }
     QSize sizeHint()const override{
         auto size=CardDialog::sizeHint();

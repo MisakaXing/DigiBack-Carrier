@@ -186,6 +186,7 @@ print(json.dumps({"interface":state.get("interface", "wlan0"), "wifi_enabled":st
         for(auto *section:settings.wirelessSections())layout->addWidget(section);
         window.show();
     }
+    QWidget &fixtureWindow(){return window;}
     void openAbout(){
         for(auto *section:settings.systemSections()){
             static_cast<QVBoxLayout*>(window.layout())->addWidget(section);
@@ -513,6 +514,47 @@ void hotspotRecoveryTest(){
     qInfo("Hotspot recovery: redacted error, delayed readback, polling, navigation, retry, settings lock, and failed stop verified.");
 }
 
+void capacityAndHierarchyTest(){
+    Fixture f;
+    const bool compact=qEnvironmentVariableIsSet("PHASEONE_TEST_COMPACT");
+    const bool light=qEnvironmentVariableIsSet("PHASEONE_TEST_LIGHT");
+    f.setAppearance(light,compact?QSize(1280,720):QSize(1920,1080));
+    f.state("station",{{"connected","Studio"}});
+    f.refresh("Studio");
+    auto *wireless=f.named<QLabel>("activeWifiName");
+    auto *scan=f.named<QPushButton>("wirelessScan");
+    auto *known=f.named<QPushButton>("knownWirelessEntry");
+    check(scan->text()=="重新扫描"&&known->text()=="已知网络","nearby scan and known links have distinct labels");
+    const auto y=[&](QWidget *w){return w->mapTo(&f.fixtureWindow(),QPoint()).y();};
+    check(y(wireless)<y(scan)&&y(scan)<y(known),"order the station summary, nearby list and known network action");
+    check(scan->height()>=72&&known->height()>=72,"minimum scan and known-network target size");
+    auto *old=f.fixtureWindow().layout()->itemAt(0)->widget();
+    old->hide();
+    auto *layout=static_cast<QVBoxLayout*>(f.fixtureWindow().layout());
+    for(auto *page:f.settings.systemSections()){layout->addWidget(page);page->hide();}
+    bool remote=false;
+    for(auto *page:f.settings.storageSections([&]{remote=true;}))layout->addWidget(page);
+    QJsonObject good{{"ready",true},{"present",true},{"free_bytes",24e9},{"total_bytes",48e9}};
+    f.settings.storageStatus({{"internal",good},{"sd",QJsonObject{{"present",true},{"ready",false}}}},true,false);
+    QApplication::processEvents();
+    const auto card=[&](const QString &id){
+        for(auto *panel:f.fixtureWindow().findChildren<QFrame*>())if(panel->property("capacityCard")==id)return panel;
+        throw std::runtime_error("capacity cards exist independently");
+    };
+    auto *in=card("internal"),*sd=card("sd");
+    check(in->findChild<QLabel*>("storageCapacityPrimary")->text().startsWith("剩余 "), "render real measured free capacity");
+    check(in->findChild<QProgressBar*>()->value()==500,"meter shows 50 percent free, not used");
+    check(sd->findChild<QLabel*>("storageCapacityPrimary")->text()=="未挂载"&&!sd->findChild<QProgressBar*>()->isEnabled(),"unmounted card retains explicit availability");
+    auto *manage=f.button<QPushButton>("管理远程存储");
+    manage->click();check(remote,"remote management route retained");
+    auto *maintenance=f.button<QPushButton>("格式化存储");
+    check(y(in)<y(manage)&&y(manage)<y(maintenance),"capacity cards precede remote management and maintenance");
+    maintenance->click();
+    check(f.button<QPushButton>("格式化 SD 卡")->isEnabled(),"idle present unmounted SD retains its format availability");
+    check(f.button<QPushButton>("格式化机内照片卷")->isEnabled(),"idle mounted internal volume retains its format availability");
+    f.settings.storageStatus({{"internal",good},{"sd",QJsonObject{{"present",false},{"ready",false}}}},false,false);
+    check(!f.button<QPushButton>("格式化 SD 卡")->isEnabled()&&!f.button<QPushButton>("格式化机内照片卷")->isEnabled(),"both format tasks keep original busy and presence gates");
+}
 void keyboardTest(){
     Fixture f;const bool compact=qEnvironmentVariableIsSet("PHASEONE_TEST_COMPACT");
     f.setAppearance(qEnvironmentVariableIsSet("PHASEONE_TEST_LIGHT"),compact?QSize(1280,720):QSize(1920,1080));
@@ -555,7 +597,7 @@ void keyboardTest(){
             QTest::mouseClick(next,Qt::LeftButton);wait(30);
             check(password->hasFocus()&&password->echoMode()==QLineEdit::Password,"next selects masked password");
             check(entirelyVisible(password),"entire focused password field is inside form viewport");
-            check(password->mapToGlobal({0,password->height()}).y()<dock->mapToGlobal({0,0}).y(),"wireless password above keyboard");
+            check(password->mapToGlobal(QPoint(0,password->height())).y()<dock->mapToGlobal(QPoint(0,0)).y(),"wireless password above keyboard");
             auto *done=dock->findChild<QPushButton*>("touchKeyboardDone");
             QTest::mouseClick(done,Qt::LeftButton);
             until([&]{return motion->isVisible()&&motion->y()>0&&motion->y()<dock->height();},
@@ -895,7 +937,7 @@ int main(int argc,char **argv){
         if(scenario=="switch")switchTest();
         else if(scenario=="roles"){roleTest();hotspotRecoveryTest();missingHardwareTest();}
         else if(scenario=="selection")selectionTest();
-        else if(scenario=="keyboard")keyboardTest();
+        else if(scenario=="keyboard"){capacityAndHierarchyTest();keyboardTest();}
         else if(scenario=="list-motion")listMotionTest();
         else if(scenario=="error-motion")errorMotionTest();
         else if(scenario=="firewire-about")firewireAboutTest();

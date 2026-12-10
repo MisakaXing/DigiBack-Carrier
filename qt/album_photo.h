@@ -13,6 +13,9 @@
 #include <utility>
 
 class AlbumPhoto final : public QWidget {
+#ifdef PHASEONE_ALBUM_SHARE_FIXTURE
+    friend struct AlbumShareFixture;
+#endif
 public:
     using Decoder=std::function<AlbumCatalog::Image(const AlbumCatalog::Photo &,QSize)>;
     std::function<void(int)> adjacent;
@@ -46,7 +49,7 @@ public:
         auto *heading=new QHBoxLayout;
         heading->setSpacing(8);
         heading->addWidget(title,1);
-        heading->addWidget(closeDetails);
+
         auto *layout=new QVBoxLayout(sheet);
         layout->setContentsMargins(20,0,20,20);
         layout->addLayout(heading);
@@ -63,6 +66,7 @@ public:
         info->setContentsMargins(0,14,0,14);
         scroll->setWidget(info);
         layout->addWidget(scroll,1);
+        layout->addWidget(closeDetails);
         QScroller::grabGesture(scroll->viewport(),QScroller::TouchGesture);
 
         connect(navigation,&QPushButton::clicked,this,[this]{if(back)back();});
@@ -100,10 +104,11 @@ public:
         for(auto *button:{navigation,details,closeDetails})button->setStyleSheet(chrome);
         navigation->setIcon(chromeIcon(Icon::Back,theme));
         details->setIcon(chromeIcon(Icon::Info,theme));
-        closeDetails->setIcon(chromeIcon(Icon::Close,theme));
+        closeDetails->setStyleSheet(QStringLiteral("QPushButton{background:%1;border:0;border-radius:18px;color:white;font-weight:650;}"
+                                                   "QPushButton:pressed{background:%2;}").arg(theme.light?"#0865c4":"#0868cf","#0755a4"));
         retry->setStyleSheet(theme.actionStyle("QPushButton")+
             QString("QPushButton:enabled{color:%1;}").arg(theme.danger().name()));
-        sheet->setStyleSheet(QString("QWidget#albumDetailsSheet{background:%1;}").arg(theme.panel().name()));
+        sheet->setStyleSheet(QString("QWidget#albumDetailsSheet{background:%1;border:1px solid %2;border-radius:24px;}").arg(theme.panel().name(),theme.light?"#c9d6e6":"#435161"));
         title->setStyleSheet(QString("color:%1;background:transparent;font-weight:650;").arg(theme.ink().name()));
         const auto panel=theme.panel();
         scroll->setStyleSheet(QString("QScrollArea{background:%1;}").arg(panel.name()));
@@ -173,21 +178,21 @@ protected:
         const int sheetWidth=qMin(520,width()-qMax(36,width()/8));
         sheet->setGeometry(width()-qMax(0,sheetWidth),0,qMax(0,sheetWidth),height());
         placeOverlays();
-        const int closeWidth=qMin(146,qMax(72,sheetWidth/3));
-        closeDetails->setFixedSize(closeWidth,hit);
+        closeDetails->setMinimumHeight(height()<850?66:78);
+        closeDetails->setMaximumHeight(height()<850?66:78);
         const int retryWidth=qMin(460,width());
         retry->setGeometry((width()-retryWidth)/2,height()-hit,retryWidth,hit);
 
         const int margin=sheetWidth>=320?20:12;
-        sheet->layout()->setContentsMargins(margin,0,margin,margin);
+        sheet->layout()->setContentsMargins(margin,margin,margin,margin);
         const int contentWidth=sheetWidth-2*margin;
-        const qreal chromeScale=qMin(1./dpr,qMin(qMin(w/116.,closeWidth/132.),hit/54.));
+        const qreal chromeScale=qMin(1./dpr,qMin(w/116.,hit/54.));
         const int icon=qMax(1,qRound(30*chromeScale));
         for(auto *control:{navigation,details,closeDetails}){
             setTextPixels(control,34*chromeScale);
             control->setIconSize(QSize(icon,icon));
         }
-        setTextPixels(title,40*qMin(1./dpr,qMin((contentWidth-closeWidth-8)/168.,hit/54.)));
+        setTextPixels(title,40*qMin(1./dpr,qMin(contentWidth/168.,hit/54.)));
         setTextPixels(info,33*qMin(1./dpr,contentWidth/320.));
         setTextPixels(retry,29*qMin(1./dpr,qMin(retryWidth/336.,hit/48.)));
         clampOffset();
@@ -345,19 +350,45 @@ private:
         qreal layoutText(int width,QPainter *painter=nullptr)const{
             QTextOption options;
             options.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-            const qreal spacing=font().pixelSize()/8.;
+            const AlbumTheme theme{TouchSettings::lightTheme(this)};
+            const QColor card(theme.light?"#edf2f7":"#303a47"),rule(theme.light?"#c9d6e6":"#435161");
+            const int spacing=5;
             qreal y=0;
-            for(const auto &paragraph:text().split('\n')){
-                QTextLayout layout(paragraph,font(),this);
-                layout.setTextOption(options);
-                layout.beginLayout();
+            const auto paragraphs=text().split('\n');
+            auto render=[&](const QString &value,const QFont &f,int available,qreal x,qreal top,bool right,bool draw){
+                QTextLayout layout(value,f,this);layout.setTextOption(options);layout.beginLayout();
+                qreal h=0;
                 for(auto line=layout.createLine();line.isValid();line=layout.createLine()){
-                    line.setLineWidth(width);
-                    line.setPosition(QPointF(0,y));
-                    y+=line.height()+spacing;
+                    line.setLineWidth(qMax(1,available));
+                    line.setPosition(QPointF(x+(right?qMax(qreal(0),available-line.naturalTextWidth()):0),top+h));
+                    h+=line.height()+spacing;
                 }
-                layout.endLayout();
-                if(painter)layout.draw(painter,QPointF());
+                layout.endLayout();if(draw)layout.draw(painter,QPointF());return h;
+            };
+            for(int i=0;i<paragraphs.size();++i){
+                const auto &paragraph=paragraphs.at(i);
+                if(paragraph.isEmpty()){y+=spacing;continue;}
+                const int boundary=i>=3?paragraph.indexOf("  "):-1;
+                auto f=font();
+                if(i==0){f.setPixelSize(qMax(24,font().pixelSize()+8));f.setWeight(QFont::DemiBold);}
+                if(boundary<0){
+                    if(painter)painter->setPen(theme.ink());
+                    y+=render(paragraph,f,width,0,y,false,painter!=nullptr);
+                    continue;
+                }
+                const QString label=paragraph.left(boundary),value=paragraph.mid(boundary+2);
+                const int inset=13,labelWidth=qMax(62,(width-3*inset)*38/100);
+                const int valueWidth=qMax(1,width-labelWidth-3*inset);
+                auto strong=f;strong.setWeight(QFont::DemiBold);
+                const qreal h=qMax(render(label,f,labelWidth,0,0,false,false),render(value,strong,valueWidth,0,0,true,false))+16;
+                if(painter){
+                    painter->fillRect(QRectF(0,y,width,h),card);
+                    painter->setPen(rule);painter->drawLine(QPointF(inset,y+h-1),QPointF(width-inset,y+h-1));
+                    painter->setPen(theme.ink());
+                    render(label,f,labelWidth,inset,y+8,false,true);
+                    render(value,strong,valueWidth,labelWidth+2*inset,y+8,true,true);
+                }
+                y+=h;
             }
             return y;
         }
@@ -535,7 +566,15 @@ private:
             if(!image.exif.present)lines<<"无 JPEG EXIF";
             else if(!image.exif.readable)lines<<"JPEG EXIF 无法读取";
             else if(image.exif.fields.isEmpty())lines<<"JPEG EXIF 无可显示字段";
-            else lines<<"元数据来源：JPEG EXIF"<<image.exif.fields;
+            else {
+                lines<<"元数据来源：JPEG EXIF";
+                auto metadata=image.exif.fields;
+                const auto hasTag=[&](const QString &label){
+                    return std::any_of(metadata.cbegin(),metadata.cend(),[&](const QString &row){return row.startsWith(label+"  ");});
+                };
+                if(!hasTag("拍摄时间"))metadata<<"拍摄时间  没有记录";
+                lines<<metadata;
+            }
         }
         info->setText(lines.join('\n'));
     }

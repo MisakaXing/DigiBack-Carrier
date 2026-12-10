@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QProgressBar>
 #include <QTimeZone>
 #include <algorithm>
 #include <functional>
@@ -124,7 +125,9 @@ class ApplianceSettings : public QObject {
     QHash<QString,QLabel*> aboutValues;
     std::function<FirewireBridge::Report()> readFirewire;
     QListWidget *wifiList=nullptr, *knownWifiList=nullptr, *packages=nullptr;
-    QLabel *storageState=nullptr, *storageFeedback=nullptr, *updateFeedback=nullptr, *logFeedback=nullptr;
+    struct CapacityCard {QLabel *primary=nullptr,*detail=nullptr;QProgressBar *bar=nullptr;};
+    CapacityCard internalCapacity,sdCapacity;
+    QLabel *storageFeedback=nullptr, *updateFeedback=nullptr, *logFeedback=nullptr;
     TouchSettings::StatusMark *wirelessMark=nullptr,*hotspotMark=nullptr,*updatesMark=nullptr,*logMark=nullptr;
     TouchSettings::FailureDisclosure *wirelessFailure=nullptr,*updatesFailure=nullptr,*logFailure=nullptr;
     QWidget *hotspotFailure=nullptr;
@@ -276,9 +279,26 @@ class ApplianceSettings : public QObject {
         auto *form=new QWidget;
         auto *columns=new QHBoxLayout(form);
         columns->setContentsMargins(0,0,0,0);
-        columns->setSpacing(5);
+        columns->setSpacing(16);
+        const bool compact=owner->width()<=1400;
+        QHBoxLayout *wheels=nullptr;
+        int fieldIndex=0;
         QList<QComboBox*> models;
         for(const auto &field:fields){
+            if(fieldIndex%3==0){
+                auto *group=new QVBoxLayout;
+                auto *name=new QLabel(fieldIndex==0?"日期":"时间",form);
+                name->setObjectName("settingsSection");
+                group->addWidget(name);
+                auto *card=new QFrame(form);
+                card->setObjectName("settingsGroup");
+                wheels=new QHBoxLayout(card);
+                wheels->setContentsMargins(12,8,12,8);
+                wheels->setSpacing(4);
+                group->addWidget(card);
+                columns->addLayout(group,1);
+            }
+            ++fieldIndex;
             auto *model=new QComboBox(form);
             model->hide();
             for(int n=field.first;n<=field.last;++n)
@@ -289,10 +309,10 @@ class ApplianceSettings : public QObject {
             auto *name=new QLabel(field.label,form);
             name->setAlignment(Qt::AlignCenter);
             column->addWidget(name);
-            auto *wheel=new OptionWheel(field.label,model,nullptr,74);
+            auto *wheel=new OptionWheel(field.label,model,nullptr,compact?54:74);
             wheel->setMinimumWidth(field.first==firstYear?120:104);
             column->addWidget(wheel);
-            columns->addLayout(column,1);
+            wheels->addLayout(column,1);
         }
         const auto number=[models](int field){return models.at(field)->currentData().toInt();};
         const auto selection=[number]{
@@ -303,13 +323,13 @@ class ApplianceSettings : public QObject {
                 &&selected.toSecsSinceEpoch()>=0?selected:QDateTime();
         };
         auto *dialog=new OperationDialog(owner,"手动设置时间",
-            "当前时区 · "+QString::fromUtf8(QTimeZone::systemTimeZoneId()),"保存时间",
+            "编辑本机日期和时间  ·  "+QString::fromUtf8(QTimeZone::systemTimeZoneId()),"保存时间",
             [this,form,selection](OperationDialog *dialog){
                 const auto selected=selection();
                 if(!selected.isValid())return;
                 form->hide();
                 submitSystemTime(dialog,selected.toSecsSinceEpoch());
-            },false,false,1020);
+            },false,false,qMin(owner->width()-96,compact?1040:1480));
         const auto updateDays=[models,number]{
             auto *days=models.at(2);
             const int count=QDate(number(0),number(1),1).daysInMonth();
@@ -567,7 +587,7 @@ class ApplianceSettings : public QObject {
             });
         }
         if(completed=="wifi-scan"){
-            wifiScanButton->setText("扫描附近网络");
+            wifiScanButton->setText("重新扫描");
             wifiScanButton->setEnabled(true);
         }
         if(wifiOffAttempts>0)QTimer::singleShot(400,this,[this]{applyWirelessDefault();});
@@ -1078,23 +1098,61 @@ private:
         auto *groups=new QVBoxLayout(page);
         groups->setContentsMargins(0,0,0,0);
         groups->setSpacing(20);
-        groups->addWidget(aboutGroup("设备",{{"model","设备型号"},{"serial","序列号"},{"cpu","处理器"},{"memory","内存"}}));
-        groups->addWidget(aboutGroup("系统与存储",{{"app","应用版本"},{"os","系统版本"},{"kernel","内核版本"},
-            {"emmc_model","eMMC 型号"},{"emmc_life","eMMC 可用寿命"},{"disk","内置容量"},{"usable","可用照片空间"}}));
+        const bool compact=owner->width()<=1400;
+        auto *hero=new QFrame(page);
+        hero->setObjectName("aboutHero");
+        hero->setStyleSheet(QStringLiteral("QFrame#aboutHero{background:%1;border:1px solid %2;border-radius:24px;}")
+            .arg(TouchSettings::lightTheme(owner)?"#e5effc":"#20364d",
+                 TouchSettings::lightTheme(owner)?"#c3d6eb":"#3a5876"));
+        auto *heroLine=new QHBoxLayout(hero);
+        heroLine->setContentsMargins(24,14,24,14);
+        auto *title=new QLabel("DigiBack Carrier",hero);
+        auto titleFont=title->font();titleFont.setPixelSize(compact?30:42);titleFont.setBold(true);title->setFont(titleFont);
+        auto *identityColumn=new QVBoxLayout;
+        identityColumn->addWidget(title);
+        auto *modelRow=aboutRows({{"model","设备型号"}}).first();
+        identityColumn->addWidget(modelRow);
+        heroLine->addLayout(identityColumn,2);
+        heroLine->addWidget(aboutRows({{"app","应用版本"}}).first(),1);
+        groups->addWidget(hero);
+        auto *summary=new QHBoxLayout;
+        summary->setSpacing(16);
+        summary->addWidget(aboutGroup("设备与系统",{{"cpu","处理器"},{"usable","可用照片空间"},{"wireless_status","无线模块"}}),1);
+        summary->addWidget(aboutGroup("火线桥",{{"firewire_model","火线桥"},{"firewire_revision","芯片版本"},
+            {"firewire_link","连接链路"},{"firewire_status","状态"}}),1);
+        groups->addLayout(summary);
+        auto *toggle=new TouchAction("详细硬件与系统信息    查看详情 ›");
+        toggle->setObjectName("aboutDetailsToggle");
+        TouchSettings::sizeAction(toggle,compact?66:90);
+        groups->addWidget(toggle);
+        auto *detail=new QWidget(page);
+        detail->setObjectName("aboutDetails");
+        auto *details=new QVBoxLayout(detail);
+        details->setContentsMargins(0,0,0,0);
+        details->setSpacing(20);
+        details->addWidget(aboutGroup("设备",{{"serial","序列号"},{"memory","内存"}}));
+        details->addWidget(aboutGroup("系统与存储",{{"os","系统版本"},{"kernel","内核版本"},
+            {"emmc_model","eMMC 型号"},{"emmc_life","eMMC 可用寿命"},{"disk","内置容量"}}));
         auto *networkDetails=new QWidget;
         auto *networkRows=new QVBoxLayout(networkDetails);
         networkRows->setContentsMargins(0,0,0,0);networkRows->setSpacing(0);
         for(auto *row:aboutRows({{"wifi_ssid","当前 Wi-Fi"},{"ipv4","IPv4 地址"},{"gateway4","IPv4 网关"},
                                 {"ipv6","IPv6 地址"},{"gateway6","IPv6 网关"},{"dns","DNS 服务器"}}))
             networkRows->addWidget(row);
-        auto wifiRows=aboutRows({{"wireless_status","模块状态"},{"wireless_model","模块型号"},{"mac","Wi-Fi MAC 地址"},{"usb","USB ID"}});
+        auto wifiRows=aboutRows({{"wireless_model","模块型号"},{"mac","Wi-Fi MAC 地址"},{"usb","USB ID"}});
         wifiRows<<networkDetails;
-        groups->addWidget(TouchSettings::section("无线模块",wifiRows));
-        groups->addWidget(aboutGroup("火线控制器",{{"firewire_model","火线桥"},{"firewire_revision","芯片版本"},
-            {"firewire_link","连接链路"},{"firewire_status","状态"}}));
-        groups->addWidget(aboutGroup("数码后背",{{"back","型号"},{"back_serial","后背序列号"},{"exposures","累计拍摄"}}));
-        groups->addWidget(aboutGroup("后背固件",{{"firmware","主固件 · Main"},{"boot","启动固件 · Boot"},
+        details->addWidget(TouchSettings::section("无线模块",wifiRows));
+        details->addWidget(aboutGroup("数码后背",{{"back","型号"},{"back_serial","后背序列号"},{"exposures","累计拍摄"}}));
+        details->addWidget(aboutGroup("后背固件",{{"firmware","主固件 · Main"},{"boot","启动固件 · Boot"},
             {"fpga","FPGA"},{"cpld","CPLD"},{"pavr","PAVR"},{"uavr","UAVR / UIFC"},{"tgen","TGEN"}}));
+        groups->addWidget(detail);
+        detail->hide();
+        connect(toggle,&QPushButton::clicked,page,[detail,toggle]{
+            const bool show=detail->isHidden();
+            detail->setVisible(show);
+            toggle->setText(show?"详细硬件与系统信息    收起详情":"详细硬件与系统信息    查看详情 ›");
+            SettingsScroll::notifyContentChange(detail->parentWidget());
+        });
         refreshIdentity();
         backStatus({},false);
         auto *timer=new QTimer(page);
@@ -1297,9 +1355,9 @@ public:
         radioSwitch->setEnabled(false);hotspotSwitch->setEnabled(false);
         connect(radioSwitch,&QCheckBox::clicked,this,[this](bool checked){requestMode("station",!checked);});
         connect(hotspotSwitch,&QCheckBox::clicked,this,[this](bool checked){requestMode("hotspot",!checked);});
-        wifiScanButton=action("扫描附近网络");
+        wifiScanButton=action("重新扫描");
         auto *manual=action("手动加入网络");
-        knownWifiEntry=action("已知网络  ›");
+        knownWifiEntry=action("已知网络");
         knownWifiEntry->setObjectName("knownWirelessEntry");
         knownWifiEntry->setEnabled(false);
         connect(wifiScanButton,&QPushButton::clicked,this,[this]{wirelessRun("wifi-scan");});
@@ -1332,21 +1390,38 @@ public:
         auto *chevron=details("›");trailing->addWidget(chevron);
         for(auto *label:{hotspotSummary,chevron})label->setAttribute(Qt::WA_TransparentForMouseEvents);
         wifiState->setObjectName("activeWifiName");
-        auto *currentRow=new QWidget;
-        currentRow->setMinimumHeight(99);
-        auto *currentLayout=new QHBoxLayout(currentRow);
-        currentLayout->setContentsMargins(24,0,23,0);
-        currentLayout->addWidget(wifiState,1);
+        const bool compact=owner->height()<850;
+        auto *currentNetwork=new QFrame;
+        currentNetwork->setObjectName("settingsGroup");
+        auto *heroLayout=new QVBoxLayout(currentNetwork);
+        heroLayout->setContentsMargins(0,0,0,0);
+        auto *switchRow=new SwitchTapRow(radioSwitch);
+        heroLayout->addWidget(switchRow);
+        auto *currentLayout=new QHBoxLayout(switchRow);
+        currentLayout->setContentsMargins(24,compact?8:12,24,compact?8:12);
+        currentLayout->setSpacing(16);
+        auto *description=new QVBoxLayout;
+        description->setContentsMargins(0,0,0,0);description->setSpacing(2);
+        auto *wifiTitle=new QLabel("无线局域网");
+        wifiTitle->setObjectName("cardHeading");
+        wifiTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
+        wifiState->setAttribute(Qt::WA_TransparentForMouseEvents);
+        wifiState->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        wifiState->setWordWrap(true);
+        description->addWidget(wifiTitle);description->addWidget(wifiState);
+        currentLayout->addLayout(description,1);
         wifiSignal=new QLabel;
         wifiSignal->setObjectName("activeWifiSignal");
+        wifiSignal->setAttribute(Qt::WA_TransparentForMouseEvents);
         wifiSignal->hide();
         currentLayout->addWidget(wifiSignal);
-        wirelessMark=new StatusMark(currentRow,38);
+        wirelessMark=new StatusMark(currentNetwork,38);
+        wirelessMark->setAttribute(Qt::WA_TransparentForMouseEvents);
         currentLayout->addWidget(wirelessMark);
+        currentLayout->addWidget(radioSwitch,0,Qt::AlignVCenter);
         portalButton=action("打开 Wi-Fi 认证网页");
         portalButton->hide();
         connect(portalButton,&QPushButton::clicked,this,[this]{openPortal();});
-        auto *currentNetwork=section("当前网络",{currentRow,portalButton});
         networksGroup=new QWidget;
         auto *networkLayout=new QVBoxLayout(networksGroup);
         networkLayout->setContentsMargins(0,0,0,0);networkLayout->setSpacing(8);
@@ -1354,11 +1429,9 @@ public:
         auto *available=new QLabel("附近网络");
         available->setObjectName("settingsSection");
         wifiScanButton->setObjectName("wirelessScan");
-        wifiScanButton->setMinimumHeight(100);wifiScanButton->setFixedWidth(220);
-        knownWifiEntry->setMinimumHeight(100);knownWifiEntry->setFixedWidth(190);
+        wifiScanButton->setMinimumHeight(compact?72:84);wifiScanButton->setFixedWidth(compact?170:220);
         networkHeading->addWidget(available,1);
         networkHeading->addWidget(wifiScanButton);
-        networkHeading->addWidget(knownWifiEntry);
         networkLayout->addLayout(networkHeading);
         auto *networkRows=new QFrame;
         networkRows->setObjectName("settingsGroup");
@@ -1369,15 +1442,33 @@ public:
         nearbyStatus->setMinimumHeight(74);
         rows->addWidget(nearbyStatus);
         rows->addWidget(wifiList);
-        manual->setObjectName("wirelessLink");manual->setMinimumHeight(92);
-        rows->addWidget(manual);
         networkLayout->addWidget(networkRows);
+        auto *actionsCard=new QFrame;actionsCard->setObjectName("settingsGroup");
+        auto *actionsLayout=new QVBoxLayout(actionsCard);
+        actionsLayout->setContentsMargins(5,3,5,3);actionsLayout->setSpacing(0);
+        const auto link=[compact,actionsLayout](QPushButton *button){
+            button->setMinimumHeight(compact?72:91);
+            auto *line=new QHBoxLayout(button);
+            line->setContentsMargins(18,0,24,0);
+            line->addStretch();
+            auto *arrow=details("›");
+            arrow->setAttribute(Qt::WA_TransparentForMouseEvents);
+            line->addWidget(arrow);
+            actionsLayout->addWidget(button);
+        };
+        link(manual);link(knownWifiEntry);
+        networkLayout->addWidget(actionsCard);
         auto *pageStack=new CurrentPageStack;
         wirelessPages=pageStack->pages();
         wirelessIndex=new QWidget;
         auto *indexLayout=new QVBoxLayout(wirelessIndex);
-        indexLayout->setContentsMargins(0,0,0,0);indexLayout->setSpacing(18);
-        for(auto *item:{section("无线局域网",{row("Wi-Fi",radioSwitch),hotspotEntry}),currentNetwork,networksGroup})
+        indexLayout->setContentsMargins(0,0,0,0);indexLayout->setSpacing(compact?10:18);
+        hotspotEntry->setMinimumHeight(compact?72:96);
+        auto *hotspotCard=new QFrame;hotspotCard->setObjectName("settingsGroup");
+        auto *hotspotCardLayout=new QVBoxLayout(hotspotCard);
+        hotspotCardLayout->setContentsMargins(0,0,0,0);
+        hotspotCardLayout->addWidget(hotspotEntry);
+        for(auto *item:QList<QWidget*>{currentNetwork,portalButton,hotspotCard,networksGroup})
             if(item)indexLayout->addWidget(item);
         networksGroup->hide();
         indexLayout->addStretch();
@@ -1481,9 +1572,35 @@ public:
         wirelessTimer->start(6500);
         return {container};
     }
-    QList<QWidget*> storageSections(){
+    QList<QWidget*> storageSections(std::function<void()> openRemote={}){
         using namespace TouchSettings;
-        storageState=details("读取存储状态…");storageFeedback=details();
+        const bool compact=owner->height()<850;
+        storageFeedback=details();storageFeedback->hide();
+        auto *overview=new QWidget;
+        auto *cards=new QHBoxLayout(overview);cards->setContentsMargins(0,0,0,0);cards->setSpacing(16);
+        const auto addCapacity=[&,compact](const QString &title,CapacityCard &view,const char *id){
+            auto *card=new QFrame;
+            card->setObjectName("settingsGroup");
+            card->setProperty("capacityCard",id);
+            auto *column=new QVBoxLayout(card);
+            column->setContentsMargins(22,compact?15:22,22,compact?15:22);
+            column->setSpacing(compact?4:8);
+            auto *heading=new QLabel(title);heading->setObjectName("cardHeading");
+            view.primary=new QLabel("正在读取…");
+            auto font=view.primary->font();font.setBold(true);font.setPixelSize(compact?30:42);view.primary->setFont(font);
+            view.primary->setObjectName("storageCapacityPrimary");
+            view.detail=details("容量稍后显示");
+            view.detail->setObjectName("storageCapacityDetail");
+            view.bar=new QProgressBar;view.bar->setTextVisible(false);view.bar->setRange(0,1000);
+            view.bar->setFixedHeight(compact?12:15);
+            view.bar->setAccessibleName(title+"可用空间比例");
+            view.bar->setStyleSheet("QProgressBar{background:rgba(124,145,170,0.24);border:0;border-radius:6px;}QProgressBar::chunk{background:#0a78db;border-radius:6px;}");
+            view.bar->setEnabled(false);
+            for(auto *widget:QList<QWidget*>{heading,view.primary,view.detail,view.bar})column->addWidget(widget);
+            cards->addWidget(card,1);
+        };
+        addCapacity("机内照片卷",internalCapacity,"internal");
+        addCapacity("SD 卡",sdCapacity,"sd");
         internalFormat=action("格式化机内照片卷");
         sdFormat=action("格式化 SD 卡");
         for(auto *button:{internalFormat,sdFormat})button->setProperty("destructive",true);
@@ -1491,7 +1608,7 @@ public:
             formatDialog=new OperationDialog(owner,"格式化 "+title,
                 title+"中的照片和导出文件将永久删除。按住红色按钮 2 秒确认。","按住格式化",[this,key](OperationDialog *dialog){
                     if(storageAction&&storageAction("format-medium",key)){
-                        storageFeedback->setText("正在格式化…");
+                        storageFeedback->setText("正在格式化…");storageFeedback->show();
                         dialog->loading("正在格式化并重新挂载…");
                     }else dialog->finish(false,"存储正忙，请稍后重试");
                 },true,true);
@@ -1499,8 +1616,35 @@ public:
         };
         connect(internalFormat,&QPushButton::clicked,this,[=]{confirm("internal","机内照片卷");});
         connect(sdFormat,&QPushButton::clicked,this,[=]{confirm("sd","SD 卡");});
-        return {section("容量与可用空间",{row("照片卷",storageState)}),
-                section("格式化",{internalFormat,sdFormat,row("操作状态",storageFeedback)})};
+        QList<QWidget*> result{overview};
+        const auto trailing=[](QPushButton *button,const QString &label){
+            auto *line=new QHBoxLayout(button);
+            line->setContentsMargins(20,0,24,0);line->addStretch();
+            auto *hint=details(label);
+            hint->setAttribute(Qt::WA_TransparentForMouseEvents);
+            line->addWidget(hint);
+            return hint;
+        };
+        if(openRemote){
+            auto *manage=action("管理远程存储");
+            connect(manage,&QPushButton::clicked,manage,std::move(openRemote));
+            trailing(manage,"›");result<<manage;
+        }
+        auto *options=new QWidget;
+        auto *volumeLayout=new QVBoxLayout(options);
+        volumeLayout->setContentsMargins(0,0,0,0);volumeLayout->setSpacing(2);
+        volumeLayout->addWidget(internalFormat);volumeLayout->addWidget(sdFormat);
+        options->hide();
+        auto *formatPicker=action("格式化存储");
+        auto *formatHint=trailing(formatPicker,"选择卷  ›");
+        formatPicker->setAccessibleName("格式化存储 · 选择卷");
+        connect(formatPicker,&QPushButton::clicked,options,[options,formatHint]{
+            const bool show=options->isHidden();
+            options->setVisible(show);
+            formatHint->setText(show?"收起  ⌄":"选择卷  ›");
+        });
+        result<<section("设备维护",{formatPicker,options,storageFeedback});
+        return result;
     }
     QList<QWidget*> systemSections(){
         using namespace TouchSettings;
@@ -1733,17 +1877,27 @@ public:
         }
     }
     void storageStatus(const QJsonObject &data,bool idle,bool canScanUpdates) {
-        if(!storageState)return;
+        if(!internalCapacity.primary)return;
         const auto in=data["internal"].toObject(),sd=data["sd"].toObject();
         setAbout("usable",gigabytes(in["free_bytes"]));
-        const auto status=[](const QJsonObject &v){return v["ready"].toBool()
-            ?gigabytes(v["free_bytes"])+" 可用 / "+gigabytes(v["total_bytes"]):
-             v["present"].toBool()?QString("未挂载"):QString("未检测到");};
-        const QString text="机内照片卷　"+status(in)+"\nSD 卡　"+status(sd);
-        if(storageState->text()!=text){
-            if(foregroundChanged)foregroundChanged(storageState);
-            storageState->setText(text);
-        }
+        const auto present=[this](const QJsonObject &volume,CapacityCard &view){
+            const auto total=volume["total_bytes"].toDouble(),free=volume["free_bytes"].toDouble();
+            const bool ready=volume["ready"].toBool();
+            const bool measured=ready&&volume["free_bytes"].isDouble()&&total>0&&free>=0&&free<=total;
+            const auto primary=volume.isEmpty()?QString("正在读取…"):
+                ready?(measured?"剩余 "+gigabytes(volume["free_bytes"]):QString("已挂载")):
+                volume["present"].toBool()?QString("未挂载"):QString("未检测到");
+            const auto detail=measured?"总容量 "+gigabytes(volume["total_bytes"]):
+                ready?QString("容量暂不可用"):volume.isEmpty()?QString("容量稍后显示"):QString("无可用容量");
+            const auto value=measured?qRound(free/total*1000):0;
+            if(view.primary->text()!=primary){if(foregroundChanged)foregroundChanged(view.primary);view.primary->setText(primary);}
+            if(view.detail->text()!=detail){if(foregroundChanged)foregroundChanged(view.detail);view.detail->setText(detail);}
+            if(view.bar->value()!=value||view.bar->isEnabled()!=measured){
+                if(foregroundChanged)foregroundChanged(view.bar);
+                view.bar->setEnabled(measured);view.bar->setValue(value);
+            }
+        };
+        present(in,internalCapacity);present(sd,sdCapacity);
         internalFormat->setEnabled(idle&&in["ready"].toBool());
         sdFormat->setEnabled(idle&&sd["present"].toBool());
         internalLogs->setEnabled(idle&&in["ready"].toBool());
@@ -1766,7 +1920,7 @@ public:
         if(command=="format-medium"){
             if(foregroundChanged)foregroundChanged(storageFeedback);
             const bool ok=!data.contains("error");
-            storageFeedback->setText(ok?"格式化完成":"格式化失败");
+            storageFeedback->setText(ok?"格式化完成":"格式化失败");storageFeedback->show();
             if(formatDialog)formatDialog->finish(ok,data["error"].toString(storageFeedback->text()));
         }
         if(command=="export-logs"){

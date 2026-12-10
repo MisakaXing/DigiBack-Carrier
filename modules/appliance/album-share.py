@@ -383,43 +383,42 @@ def share_page(self, token, entries, ssid, identities):
 <meta name="referrer" content="no-referrer">
 <title>相册共享 · DigiBack Carrier</title>
 <style>
-:root{{color-scheme:dark;--page:#101215;--panel:#222224;--line:#424a54;--text:#f2f4f6;--muted:#aeb7c3;
---link:#8bc6ff;--accent:#0089ff;--on-accent:#071a2d;--selected:#244666;
+:root{{color-scheme:dark;--page:#151a20;--panel:#212730;--line:#405063;--text:#f2f6fb;--muted:#b2c2d3;
+--link:#96cbff;--accent:#0868c5;--on-accent:#fff;--summary:#20384f;
 font:100%/1.5 system-ui,-apple-system,"PingFang SC",sans-serif}}
-@media(prefers-color-scheme:light){{:root{{color-scheme:light;--page:#edf0f5;--panel:#fcfdff;--line:#a2adba;--text:#18212b;--muted:#526173;--link:#075ba8;--accent:#005eb8;--on-accent:#fff;--selected:#d1e7fc}}}}
+@media(prefers-color-scheme:light){{:root{{color-scheme:light;--page:#e2e8ef;--panel:#f6f8fb;--line:#c1cfe0;--text:#18212b;--muted:#4b627a;--link:#005eb8;--accent:#0865bc;--on-accent:#fff;--summary:#e4eefc}}}}
 *{{box-sizing:border-box}}
 body{{margin:0;background:var(--page);color:var(--text)}}
-header{{background:var(--panel);border-bottom:1px solid var(--line);padding-top:env(safe-area-inset-top)}}
+header{{padding-top:env(safe-area-inset-top)}}
 .bar,main{{padding-inline:max(16px,env(safe-area-inset-left)) max(16px,env(safe-area-inset-right));margin-inline:auto}}
-.bar{{min-height:54px;max-width:64rem;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}}
-.bar strong{{font-size:1rem}}
+.bar{{min-height:68px;max-width:64rem;display:flex;gap:4px 12px;align-items:center;justify-content:space-between;flex-wrap:wrap}}
+.bar strong{{font-size:clamp(1.125rem,5vw,1.5rem)}}
 a{{color:var(--link)}}
-.control,.download{{min-height:48px;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:650;text-decoration:none}}
-.control{{padding-inline:4px}}
+.control,.download{{min-height:48px;display:inline-flex;align-items:center;justify-content:center;font-weight:650;text-decoration:none}}
 .control:hover{{text-decoration:underline}}
-main{{max-width:35rem;padding-block:clamp(22px,7vh,72px) max(24px,env(safe-area-inset-bottom))}}
-article{{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:clamp(18px,4vw,30px)}}
+main{{max-width:34.5rem;padding-block:clamp(20px,5vh,52px) max(24px,env(safe-area-inset-bottom))}}
+article{{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:clamp(15px,4vw,20px)}}
 h1,p,dl,dd{{margin:0}}
-h1{{font-size:clamp(1.375rem,4vw,1.625rem);line-height:1.3}}
-.summary{{margin-top:8px;color:var(--muted);font-variant-numeric:tabular-nums}}
-dl{{margin:24px 0;border-block:1px solid var(--line);display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;padding-block:14px}}
-dt{{color:var(--muted)}}dd{{min-width:0;overflow-wrap:anywhere;text-align:end}}
-.download{{width:100%;padding:11px 14px;border-radius:9px;background:var(--accent);color:var(--on-accent);text-align:center}}
+h1{{display:flex;align-items:center;gap:14px;font-size:clamp(1.5rem,6vw,2rem);line-height:1.3}}
+.summary{{display:flex;align-items:flex-start;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;margin-top:18px;padding:10px 14px;border-radius:16px;background:var(--summary);font-variant-numeric:tabular-nums}}
+.summary strong{{font-size:clamp(1.1rem,5vw,1.5rem)}}
+.summary span,dt,#download-status{{color:var(--muted)}}
+.summary span{{display:block}}
+dl{{margin:14px 0 20px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px}}
+dd{{min-width:0;overflow-wrap:anywhere;text-align:end}}
+.download{{width:100%;min-height:56px;padding:10px 14px;border-radius:19px;background:var(--accent);color:var(--on-accent);text-align:center;font-size:clamp(1.25rem,6vw,1.75rem)}}
 .download:active{{transform:translateY(1px)}}
-svg{{width:22px;height:22px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}}
+svg{{width:22px;height:22px;flex:none;stroke:var(--link);fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}}
 a:focus-visible{{outline:3px solid var(--link);outline-offset:3px}}
-#download-status{{font-size:1rem;overflow-wrap:anywhere;color:var(--text)}}
-#download-status:not(:empty){{margin-top:12px}}
-@media(max-width:22rem){{dl{{grid-template-columns:minmax(0,1fr);gap:4px}}dd{{text-align:start}}}}
+#download-status{{margin-top:14px;font-size:1rem;overflow-wrap:anywhere}}
 @media(forced-colors:active){{.download{{border:1px solid LinkText}}}}
 </style><script defer src="{path_prefix}/download.js"></script></head><body>
 <header><div class="bar"><strong>DigiBack Carrier</strong><a class="control" href="/">机身控制</a></div></header>
-<main><article aria-labelledby="title"><h1 id="title">相册共享</h1>
-<p class="summary">{len(entries)} 个文件，原始大小 {display_size}</p>
+<main><article aria-labelledby="title"><h1 id="title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V2m-5 5 5-5 5 5M7 11H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-2"/></svg>相册共享</h1>
+<div class="summary"><div><strong>{len(entries)} 个文件</strong><span id="source-size-label">原始大小</span></div><strong aria-describedby="source-size-label">{display_size}</strong></div>
 <dl><dt>机身热点</dt><dd><bdi>{html.escape(ssid) or "未提供"}</bdi></dd></dl>
-<a class="download" id="share-download" data-source-bytes="{total}" href="{path_prefix}/photos.zip" download>
-<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></svg>下载 ZIP</a>
-<p id="download-status" role="status" aria-live="polite" aria-atomic="true"></p>
+<a class="download" id="share-download" data-source-bytes="{total}" href="{path_prefix}/photos.zip" download>下载 ZIP</a>
+<p id="download-status" role="status" aria-live="polite" aria-atomic="true">下载交给浏览器处理。</p>
 </article></main></body></html>""".encode()
     self.send_response(200)
     self.send_header("Content-Type", "text/html; charset=utf-8")

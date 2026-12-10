@@ -595,7 +595,8 @@ class Shell:public QWidget {
     TouchShellControls c;
     AlbumPhoto *albumPhoto;
     QWidget *photoPanel=nullptr;
-    QLabel *quickProtocol,*quickCharge; QLabel *settingsBattery,*settingsVoltage,*settingsProtocol;
+    QLabel *quickProtocol,*quickCharge; QLabel *settingsBattery,*settingsVoltage,*settingsProtocol,*settingsSoc;
+    QProgressBar *settingsSocBar;
     QProcess batteryAdc,powerProc,displayPoll;
     ApplianceSettings *advanced=nullptr;
     QJsonObject batteryState;
@@ -664,7 +665,7 @@ class Shell:public QWidget {
         batteryGauge->setReading(voltageText,battery->batteryPercent/100.,staleVoltage);
         QString detail=lastBatteryVolts>=0?QString::number(lastBatteryVolts,'f',3)+" V":"—";
         if(staleVoltage)detail+=" · 上次";
-        settingsVoltage->setText(detail);
+        settingsVoltage->setText("电池组电压  "+detail); refreshSettingsSoc();
         if(!batteryRuntimeClock.isValid())batteryRuntimeClock.start();
         const auto reading=batteryRuntime.update(battery->batteryPercent,watts,connected,full,batteryRuntimeClock.elapsed(),countGap);
         if(!watts&&reading.flow==BatteryFlow::Unknown)lastBatteryWatts.reset();
@@ -696,6 +697,12 @@ class Shell:public QWidget {
         if(batteryTelemetry.unavailable())batteryUnavailable();
         else displayBatteryReadings({},battery->plugged);
     }
+    void refreshSettingsSoc(){
+        const int level=battery->batteryPercent;
+        settingsSoc->setText(level<0?QString("—"):QString::number(level)+"%");
+        settingsSocBar->setValue(qMax(0,level));
+        settingsSocBar->setAccessibleDescription(level<0?QString("电量不可用"):settingsSoc->text());
+    }
     void batteryUnavailable(){
         // A missing charger IC/helper is not an unplug or a 0% battery.
         // Do not reuse the previous good "charging"/plug state as a live result.
@@ -708,7 +715,7 @@ class Shell:public QWidget {
         lastBatteryWatts.reset();lastBatteryVolts=-1.;
         batteryGauge->setReading("—",-1.,false);
         chargeGauge->setPowerReading(std::nullopt,false,false);
-        settingsVoltage->setText("—"); settingsBattery->setText("无法读取电池状态");
+        refreshSettingsSoc(); settingsVoltage->setText("电池组电压  —"); settingsBattery->setText("无法读取电池状态");
         settingsProtocol->setText("—"); quickCharge->setText("无法读取电池状态");quickProtocol->setText("—");
         battery->setAccessibleDescription("电池状态未知 · 无法读取充电芯片");battery->update();
     }
@@ -2466,11 +2473,20 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
     }
     void promptUsb(){
         usbDialog=new TouchSettings::OperationDialog(this,"电脑已连接",
-            "允许电脑以只读方式访问机内照片和已导出的日志。共享期间会暂停拍摄。",
+            "机内照片与已导出的日志",
             "允许读取",[this](TouchSettings::OperationDialog *dialog){
+                if(auto *summary=dialog->findChild<QFrame*>("transferSummary"))summary->hide();
+                if(auto *feedback=dialog->findChild<QWidget*>("operationMark"))feedback->show();
                 dialog->loading("正在准备只读照片卷…");
                 requestExport();
-            },false);
+            },false,false,1340,true,"只读访问");
+        usbDialog->setObjectName("usbReadOnlyConsent");
+        for(const auto *id:{"cardHeading","transferDestination","transferSelection","transferStatus"})
+            if(auto *label=usbDialog->findChild<QLabel*>(id))label->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        if(auto *feedback=usbDialog->findChild<QWidget*>("operationMark"))feedback->hide();
+        usbDialog->findChild<QLabel*>("transferStatus")->setText("允许读取后会暂停拍摄。");
+        for(auto *b:usbDialog->findChildren<QPushButton*>())
+            if(b->property("dialogCancel").toBool())b->setText("继续拍摄");
         usbDialog->open();
     }
     QString pendingHdmi() const {
@@ -2978,11 +2994,29 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
                 row("熄屏后触摸唤醒",preferenceSwitch("熄屏后触摸唤醒","screenTouchWake",[this](bool){
                     prefs.sync();applySleep();
                 },true)),touchWakeNote}),new HdmiSettings});
-        settingsBattery=new QLabel;settingsProtocol=new QLabel;settingsVoltage=new QLabel;
+        settingsBattery=new QLabel("暂未获取状态");settingsProtocol=new QLabel("—");
+        settingsVoltage=new QLabel("电池组电压  —");settingsVoltage->setObjectName("powerSubtext");
+        settingsBattery->setObjectName("powerStatus");settingsBattery->setWordWrap(true);
+        auto unheaded=[](QList<QWidget*> entries,bool spotlight=false){
+            auto *panel=section(QString(),entries);panel->layout()->itemAt(0)->widget()->hide();
+            if(spotlight)panel->findChild<QFrame*>("settingsGroup")->setObjectName("powerSpotlight");
+            return panel;
+        };
+        auto *overview=new QFrame;overview->setObjectName("powerSpotlight");
+        auto *power=new QVBoxLayout(overview);power->setContentsMargins(24,18,24,20);power->setSpacing(9);
+        auto *label=new QLabel("电池");label->setObjectName("powerSubtext");power->addWidget(label);
+        auto *readings=new QHBoxLayout;readings->setSpacing(28);
+        settingsSoc=new QLabel("—");settingsSoc->setObjectName("powerSoc");settingsSoc->setAccessibleName("电池电量");
+        readings->addWidget(settingsSoc);auto *detail=new QVBoxLayout;detail->setSpacing(3);
+        detail->addWidget(settingsBattery);detail->addWidget(settingsVoltage);readings->addLayout(detail,1);
+        power->addLayout(readings);
+        settingsSocBar=new QProgressBar;settingsSocBar->setObjectName("powerBar");settingsSocBar->setRange(0,100);
+        settingsSocBar->setValue(0);settingsSocBar->setAccessibleDescription("电量不可用");
+        settingsSocBar->setTextVisible(false);settingsSocBar->setFixedHeight(14);power->addWidget(settingsSocBar);
         auto *powerSavingNote=new QLabel("降低 CPU 和 GPU 的频率上限，减少界面动画。进入时关闭 Wi-Fi 和个人热点，可在无线设置中手动开启。");
         powerSavingNote->setObjectName("panelNote");powerSavingNote->setWordWrap(true);
         addModule("电源与电池","battery","#178d4d",{
-            section("省电",{
+            overview,unheaded({row("握手协议",settingsProtocol)}),unheaded({
                 row("省电模式",preferenceSwitch("省电模式","powerSaver",[this](bool active){
                     if(active){
                         if(sleepValues->currentData().toInt()==0)
@@ -2998,21 +3032,23 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
                     applyPowerProfile();
                     applySleep();
                 })),
-                row("熄屏时关闭后背 12 V",preferenceSwitch("熄屏时关闭后背 12 V","sleepCutsFirewire",[this](bool){applySleep();})),powerSavingNote}),
-            section("供电状态",{row("充电状态",settingsBattery),row("电池组电压",settingsVoltage),row("握手协议",settingsProtocol)})});
+                row("熄屏时关闭后背 12 V",preferenceSwitch("熄屏时关闭后背 12 V","sleepCutsFirewire",[this](bool){applySleep();}))}),powerSavingNote});
         addModule("无线","radio","#007aff",advanced->wirelessSections());
-        auto volumes=advanced->storageSections();
-        volumes.prepend(section("远程存储",{action("管理远程存储",[this]{albumSharing->remoteStorage();})}));
+        auto volumes=advanced->storageSections([this]{albumSharing->remoteStorage();});
         addModule("存储","storage","#4c70a3",volumes);
-        addModule("声音","sound","#a65976",{
-            section("设备提示音",{row("开启声音",new Switch(soundMaster)),
-                row("按键点击时",preferenceSwitch("按键点击时",SoundFeedback::Tap)),
+        auto *soundPanel=new QWidget;auto *soundColumns=new QHBoxLayout(soundPanel);
+        soundColumns->setContentsMargins(0,0,0,0);soundColumns->setSpacing(18);
+        auto *captureSounds=section("拍摄反馈",{
                 row("收到 RAW 时",preferenceSwitch("收到 RAW 时",SoundFeedback::Raw,{},true)),
                 row("解码完成时",preferenceSwitch("解码完成时",SoundFeedback::Render)),
                 row("后背预位时",preferenceSwitch("后背预位时",SoundFeedback::Ready)),
-                row("拍摄失败时",preferenceSwitch("拍摄失败时",SoundFeedback::Error)),
+                row("拍摄失败时",preferenceSwitch("拍摄失败时",SoundFeedback::Error))});
+        auto *systemSounds=section("系统提示",{
+                row("按键点击时",preferenceSwitch("按键点击时",SoundFeedback::Tap)),
                 row("开机时",preferenceSwitch("开机时",SoundFeedback::Boot,[this](bool){prefs.sync();},true)),
-                row("待机唤醒时",preferenceSwitch("待机唤醒时",SoundFeedback::Wake,[this](bool){prefs.sync();},true))})});
+                row("待机唤醒时",preferenceSwitch("待机唤醒时",SoundFeedback::Wake,[this](bool){prefs.sync();},true))});
+        soundColumns->addWidget(captureSounds,1,Qt::AlignTop);soundColumns->addWidget(systemSounds,1,Qt::AlignTop);
+        addModule("声音","sound","#a65976",{unheaded({row("开启声音",new Switch(soundMaster))},true),soundPanel});
         addModule("系统","screen","#596476",advanced->systemSections());
         addModule("开发者","assist","#586b57",{section("实时系统信息",{
              row("系统监控浮窗",advanced->developerToggle())}),section("硬件诊断",{action("硬件自检",[this]{beginDiagnostic();}),
@@ -3742,6 +3778,14 @@ protected:
         ).arg(light?"#e9eff7":"#313b48",light?"#183a61":"#e8f2ff",light?"#bdcce0":"#536379",
               light?"#d2e1f4":"#1f507b",light?"#edf0f4":"#272b31",light?"#6e7b8e":"#8e99a8",
               light?"#a61f34":"#ff8090");
+        style+=QString(
+            "QFrame#powerSpotlight{background:%1;border:1px solid %2;border-radius:24px;}"
+            "QLabel#powerSoc{font-size:76px;font-weight:650;}"
+            "QLabel#powerStatus{font-size:34px;font-weight:650;}"
+            "QLabel#powerSubtext{font-size:28px;color:%3;}"
+            "QProgressBar#powerBar{background:%4;border:0;border-radius:7px;}"
+            "QProgressBar#powerBar::chunk{background:#0868cf;border-radius:7px;}"
+        ).arg(light?"#e7f1ff":"#203954",light?"#c9d6e6":"#435161",light?"#526173":"#bfd0e3",light?"#d3e2f1":"#303a47");
         const AlbumTheme album{light};
         for(const auto *id:{"gallerySelect","galleryShare","galleryDelete"})
             style+=album.actionStyle(QString("QPushButton#")+id);

@@ -29,20 +29,26 @@ public:
         setWindowTitle("屏幕色卡");
         setAttribute(Qt::WA_AcceptTouchEvents);
         setModal(true);
-        auto *layout=new QHBoxLayout(this);
-        layout->setContentsMargins(22,22,22,22);
+        const bool compact=parent&&parent->height()<850;
+        auto *layout=new QGridLayout(this);
+        const int margin=compact?26:32;
+        layout->setContentsMargins(margin,margin,margin,margin);
+        layout->setColumnStretch(1,1);layout->setRowStretch(1,1);
         step=new QLabel(this);
+        step->setObjectName("displayPatternStep");
         step->setAttribute(Qt::WA_TransparentForMouseEvents);
-        step->setStyleSheet("color:white;background:#25262b;border-radius:20px;padding:12px 20px;font-size:21px;");
-        layout->addWidget(step,0,Qt::AlignTop);
-        layout->addStretch();
+        step->setStyleSheet(QString("color:white;background:#20252a;border-radius:22px;padding:14px 24px;font-size:%1px;font-weight:650;")
+            .arg(compact?28:32));
+        layout->addWidget(step,0,0,Qt::AlignLeft|Qt::AlignTop);
         auto *exit=new TouchAction("退出色卡",this);
+        exit->setObjectName("displayPatternExit");
         exit->setAutoDefault(false);
-        exit->setMinimumSize(148,58);
-        exit->setStyleSheet("QPushButton{color:white;background:#25262b;border:0;border-radius:20px;font-size:22px;}"
-                            "QPushButton:pressed{background:#41434c;}");
+        exit->setMinimumSize(compact?200:232,compact?88:96);
+        exit->setStyleSheet(QString("QPushButton{color:white;background:#20252a;border:2px solid transparent;border-radius:24px;font-size:%1px;font-weight:650;}"
+                            "QPushButton:pressed{background:#41434c;} QPushButton:focus{border-color:#8dc7ff;}")
+                            .arg(compact?29:32));
         connect(exit,&QPushButton::clicked,this,&QDialog::reject);
-        layout->addWidget(exit,0,Qt::AlignTop);
+        layout->addWidget(exit,2,2,Qt::AlignRight|Qt::AlignBottom);
         showStep();
     }
     void present(){presentDiagnosticFullscreen(this);}

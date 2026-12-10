@@ -1299,6 +1299,67 @@ static void checkAlbumShell(QWidget *root,const QTemporaryDir &photos,bool windo
     checkEventually([&]{return source->accessibleDescription()=="机内存储"&&model->photoCount()==25&&
           list->verticalScrollBar()->value()==offset;},"switching back restores the internal album offset");
 }
+
+static int checkR61PowerUsbSound(QWidget *root,const QTemporaryDir &photos){
+    const auto named=[&](QString name)->QAbstractButton*{
+        for(auto *b:root->findChildren<QAbstractButton*>())
+            if(b->isVisible()&&(b->text()==name||b->accessibleName()==name))return b;
+        return nullptr;
+    };
+    const auto go=[&](const QString &section){
+        checkEventually([&]{return named(section)!=nullptr;},"setting category visible");
+        named(section)->click();wait(420);
+    };
+    for(auto *s:root->findChildren<QShortcut*>())
+        if(s->key()==QKeySequence("Ctrl+Down"))QMetaObject::invokeMethod(s,"activated");
+    checkEventually([&]{return root->property("currentPage")=="settings";},"R61 settings entry");
+    wait(400);
+    go("电源与电池");
+    auto *voltage=root->findChild<QLabel*>("powerSubtext");
+    auto *soc=root->findChild<QLabel*>("powerSoc");
+    auto *power=root->findChild<QLabel*>("powerStatus");
+    auto *bar=root->findChild<QProgressBar*>("powerBar");
+    check(soc&&soc->isVisible()&&bar&&bar->isVisible()&&power&&power->isVisible()&&voltage,
+          "Overview displays battery SOC, battery status, and gauge");
+    check(named("省电模式")&&named("熄屏时关闭后背 12 V"),"Both original power controls remain");
+    checkEventually([&]{return soc->text().contains("%")&&!power->text().isEmpty();},"Real-source fixture updates SOC and power text");
+    if(auto out=qEnvironmentVariable("PHASEONE_R61_CAPTURE");!out.isEmpty())
+        check(root->grab().save(out+"/power.png"),"save R61 power fixture");
+    go("声音");
+    auto *master=named("开启声音"),*raw=named("收到 RAW 时"),*boot=named("开机时"),*wake=named("待机唤醒时");
+    check(master&&raw&&boot&&wake&&named("解码完成时")&&named("后背预位时")&&named("拍摄失败时")&&named("按键点击时"),"All eight original sound controls");
+    check(raw->isChecked()&&boot->isChecked()&&wake->isChecked()&&!named("解码完成时")->isChecked(),"Original sound defaults");
+    check(raw->mapToGlobal(QPoint()).x()<boot->mapToGlobal(QPoint()).x(),"Sound settings are separate columns");
+    boot->click();check(!SoundFeedback::enabled(touchPreferences(),SoundFeedback::Boot)&&SoundFeedback::enabled(touchPreferences(),SoundFeedback::Wake),"Independent sound callbacks");
+    boot->click();master->click();check(boot->isChecked()&&!SoundFeedback::enabled(touchPreferences(),SoundFeedback::Boot),"Master does not clear event choice");
+    master->click();
+    if(auto out=qEnvironmentVariable("PHASEONE_R61_CAPTURE");!out.isEmpty())
+        check(root->grab().save(out+"/sound.png"),"save R61 sound fixture");
+    QKeyEvent esc(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+    QApplication::sendEvent(root,&esc);
+    checkEventually([&]{return root->property("currentPage")=="home";},"Return home after settings");
+    QFile usb(photos.filePath("usb-host"));
+    check(usb.open(QIODevice::WriteOnly),"create test USB host marker");usb.close();
+    checkEventually([]{auto *w=QApplication::activeModalWidget();return w&&w->objectName()=="usbReadOnlyConsent";},"USB consent appeared through status event",6000);
+    auto *dialog=QApplication::activeModalWidget();
+    auto *scope=dialog->findChild<QLabel*>("transferDestination");
+    auto *notice=dialog->findChild<QLabel*>("transferStatus");
+    auto *kind=dialog->findChild<QLabel*>("transferSelection");
+    check(scope&&scope->text()=="机内照片与已导出的日志"&&kind&&kind->text()=="只读访问"&&notice&&notice->text().contains("暂停拍摄"),"USB read-only scope and capture warning");
+    QPushButton *cont=nullptr,*allow=nullptr;
+    for(auto *b:dialog->findChildren<QPushButton*>()){
+        if(b->text()=="继续拍摄"&&b->isVisible())cont=b;
+        if(b->text()=="允许读取"&&b->isVisible())allow=b;
+    }
+    check(cont&&allow&&cont->isEnabled()&&allow->isEnabled(),"USB consent actions remain independently available");
+    if(auto out=qEnvironmentVariable("PHASEONE_R61_CAPTURE");!out.isEmpty())
+        check(dialog->grab().save(out+"/usb.png"),"save R61 USB fixture");
+    check(usb.remove(),"remove USB injection");
+    cont->click();
+    checkEventually([]{return !QApplication::activeModalWidget();},"Declining USB returns without starting an export");
+    qInfo()<<"R61 page 10 power, 11 USB consent, 12 sound passed";
+    return 0;
+}
 int main(int argc,char**argv){QApplication app(argc,argv);
  const auto snapshotPath=[](const QString &name){
      return QDir(qEnvironmentVariable("PHASEONE_TEST_SNAPSHOT_DIR","/tmp")).filePath(name);
@@ -1340,7 +1401,8 @@ check(pairedRaw.open(QIODevice::WriteOnly),"write paired IIQ fixture");pairedRaw
 TouchShellControls c{};
 const bool updateUiTest=app.arguments().contains("--update-ui");
 const bool settingsCapsulesTest=app.arguments().contains("--settings-capsules");
-if(settingsCapsulesTest||qEnvironmentVariableIntValue("PHASEONE_TEST_COLD_SIDEBAR")>0){
+const bool r61PageTest=app.arguments().contains("--r61-power-usb-sound");
+if(r61PageTest||settingsCapsulesTest||qEnvironmentVariableIntValue("PHASEONE_TEST_COLD_SIDEBAR")>0){
     prefs.setValue("lightTheme",app.arguments().contains("--light"));
     prefs.sync();
 }
@@ -1827,7 +1889,7 @@ if(thermalProtectionTest){
     setCpuTemperature(79000);
 }
 root=createTouchShell(c);root->resize(1920,1080);
-if((updateUiTest||settingsCapsulesTest)&&app.arguments().contains("--compact"))root->resize(1280,720);
+if((r61PageTest||updateUiTest||settingsCapsulesTest)&&app.arguments().contains("--compact"))root->resize(1280,720);
 QWidget updateNativeOwner;
 if(updateUiTest){
     // Match Viewer::setCentralWidget(shell), not a standalone themed window:
@@ -1875,6 +1937,7 @@ if(coldSidebar>0){
     delete root;return 0;
 }
  wait(100);check(root->cursor().shape()==Qt::BlankCursor,"cursor hidden");
+ if(r61PageTest){int result=checkR61PowerUsbSound(root,photos);wait(320);delete root;return result;}
   if(albumOnly||albumTouch||gpuSweep){
      checkAlbumShell(root,photos,albumTouch,gpuSweep);
      delete root;
@@ -3107,8 +3170,14 @@ check(settingButton("管理远程存储")!=nullptr,"remote storage has one Setti
 for(auto *button:settings->findChildren<QPushButton*>())
     check(!button->text().contains("存储位置与 USB 访问"),
           "storage settings does not duplicate the homepage storage/USB action");
-check(hasSettingsText("容量与可用空间")&&hasSettingsText("照片卷"),
-      "storage settings retains its capacity and volume status");
+const auto internalCard=settings->findChildren<QFrame*>();int capacityCards=0;
+for(auto *card:internalCard)if(card->property("capacityCard").isValid()){
+    ++capacityCards;check(card->findChild<QProgressBar*>()&&card->findChild<QLabel*>("storageCapacityPrimary"),
+        "capacity card has a separate metric and gauge");
+}
+check(capacityCards==2,"both local capacities retain distinct status cards");
+for(auto *button:settings->findChildren<QPushButton*>())
+    if(button->accessibleName()=="格式化存储 · 选择卷"){button->click();break;}
 auto *format=settingButton("格式化 SD 卡");
 checkEventually([&]{return format->isEnabled();},"SD format enabled for present idle card");
 check(format->minimumHeight()>=108&&format->property("touchSettingsAction").toBool(),
@@ -3202,6 +3271,8 @@ device["back_info"]=QJsonObject{{"firmware_version","1.34"},{"fpga_version","2.0
 c.devices->setItemData(c.devices->currentIndex(),device);
 settingButton("系统")->click();
 settingButton("关于本机     ›")->click();
+root->findChild<QPushButton *>("aboutDetailsToggle")->click();
+
 checkEventually([&]{return hasSettingsText("AB23CD4567")&&hasSettingsText("02:13:24:35:46:57")
     &&hasSettingsText("RTL8812CU")&&hasSettingsText("1734 张")&&hasSettingsText("2.01")
     &&hasSettingsText("1.0.1d3")&&hasSettingsText("1.02");},
@@ -3337,9 +3408,9 @@ auto *failureSound=settingButton("拍摄失败时");
 auto *bootSound=settingButton("开机时");
 auto *wakeSound=settingButton("待机唤醒时");
 check(failureSound&&bootSound&&wakeSound&&!hasSettingsText("启动与唤醒")&&
-      failureSound->mapToGlobal(QPoint()).y()<bootSound->mapToGlobal(QPoint()).y()&&
+      failureSound->mapToGlobal(QPoint()).x()<bootSound->mapToGlobal(QPoint()).x()&&
       bootSound->mapToGlobal(QPoint()).y()<wakeSound->mapToGlobal(QPoint()).y(),
-      "boot and wake controls follow the capture failure control in the sound group");
+      "capture and system sounds occupy separate columns with boot above wake");
 auto *soundSettings=qobject_cast<QScrollArea*>(settingsViewport(wakeSound)->parentWidget());
 check(soundSettings,"sound settings scroll area");
 const auto tapSoundSetting=[&](QAbstractButton *control){
@@ -3508,6 +3579,17 @@ QFile delayUsbStatus(photos.path()+"/usb-delay-status");
 check(delayUsbStatus.open(QIODevice::WriteOnly),"delay storage polling during USB export");delayUsbStatus.close();
 check(usbHost.open(QIODevice::WriteOnly),"usb host fixture");usbHost.close();
 checkEventually([&]{return QApplication::activeModalWidget()!=nullptr;},"USB consent appears",4300);
+auto *usbConsent=QApplication::activeModalWidget();
+check(usbConsent->objectName()=="usbReadOnlyConsent","USB consent uses the approved sheet");
+check(usbConsent->findChild<QLabel*>("transferDestination")->text()=="机内照片与已导出的日志"&&
+      usbConsent->findChild<QLabel*>("transferSelection")->text()=="只读访问",
+      "USB consent shows the exact read-only export scope");
+check(usbConsent->findChild<QLabel*>("transferStatus")->text()=="允许读取后会暂停拍摄。",
+      "USB explicitly warns capture pauses after consent");
+bool canContinueShooting=false;
+for(auto *button:usbConsent->findChildren<QPushButton*>())
+    canContinueShooting|=button->isVisible()&&button->isEnabled()&&button->text()=="继续拍摄";
+check(canContinueShooting,"USB offers an explicit continue shooting action");
 answerDialog("允许读取");
 checkEventually([&]{
     auto *dialog=QApplication::activeModalWidget();

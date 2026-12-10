@@ -661,11 +661,12 @@ public:
         busy=false;complete=true;
         if(holdConfirm)holdConfirm->finishHold();
         message->setText(ok?DisplayPaths::text(text):windowTitle()+"未完成");
-        if(inlineTransfer)message->setText(ok?DisplayPaths::text(text):
+        const bool asTransfer=inlineTransfer&&objectName()!="usbReadOnlyConsent";
+        if(asTransfer)message->setText(ok?DisplayPaths::text(text):
             QString("发送未完成\n")+DisplayPaths::text(text));
-        detail->setError(ok||inlineTransfer?QString():text);
+        detail->setError(ok||asTransfer?QString():text);
         detail->hide();
-        toggleDetail->setVisible(!inlineTransfer&&!ok&&!text.isEmpty());
+        toggleDetail->setVisible(!asTransfer&&!ok&&!text.isEmpty());
         mark->setState(ok?StatusMark::Success:StatusMark::Failure);
         cancel->hide();confirm->setText("完成");
         confirm->setProperty("dialogDanger",false);
