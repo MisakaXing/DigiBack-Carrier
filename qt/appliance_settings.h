@@ -1046,21 +1046,8 @@ private:
         }
         return rows;
     }
-    QWidget *aboutFlatGroup(const QString &title,const QList<QWidget*> &rows) {
-        // Ordinary child widgets: inherit the live settings theme and paint
-        // onto its backing store without a custom card or surface.
-        auto *group=new QWidget;
-        auto *layout=new QVBoxLayout(group);
-        layout->setContentsMargins(0,0,0,0);
-        layout->setSpacing(0);
-        auto *heading=new QLabel(title,group);
-        heading->setObjectName("settingsSection");
-        layout->addWidget(heading);
-        for(auto *row:rows)layout->addWidget(row);
-        return group;
-    }
     QWidget *aboutGroup(const QString &title,std::initializer_list<std::pair<const char*,const char*>> fields) {
-        return aboutFlatGroup(title,aboutRows(fields));
+        return TouchSettings::section(title,aboutRows(fields));
     }
     void setAbout(const QString &key,const QString &text) {
         if(auto *value=aboutValues.value(key))
@@ -1113,13 +1100,11 @@ private:
     }
     QWidget *aboutPage() {
         auto *page=new QWidget;
-        page->setObjectName("aboutFlatPage");
         auto *groups=new QVBoxLayout(page);
         groups->setContentsMargins(0,0,0,0);
-        groups->setSpacing(16);
-        groups->addWidget(aboutGroup("DigiBack Carrier",{{"model","设备型号"},{"app","应用版本"}}));
-        groups->addWidget(aboutGroup("设备",{{"serial","序列号"},{"cpu","处理器"},{"memory","内存"}}));
-        groups->addWidget(aboutGroup("系统与存储",{{"os","系统版本"},{"kernel","内核版本"},
+        groups->setSpacing(20);
+        groups->addWidget(aboutGroup("设备",{{"model","设备型号"},{"serial","序列号"},{"cpu","处理器"},{"memory","内存"}}));
+        groups->addWidget(aboutGroup("系统与存储",{{"app","应用版本"},{"os","系统版本"},{"kernel","内核版本"},
             {"emmc_model","eMMC 型号"},{"emmc_life","eMMC 可用寿命"},{"disk","内置容量"},{"usable","可用照片空间"}}));
         auto *networkDetails=new QWidget;
         auto *networkRows=new QVBoxLayout(networkDetails);
@@ -1129,7 +1114,7 @@ private:
             networkRows->addWidget(row);
         auto wifiRows=aboutRows({{"wireless_status","模块状态"},{"wireless_model","模块型号"},{"mac","Wi-Fi MAC 地址"},{"usb","USB ID"}});
         wifiRows<<networkDetails;
-        groups->addWidget(aboutFlatGroup("无线模块",wifiRows));
+        groups->addWidget(TouchSettings::section("无线模块",wifiRows));
         groups->addWidget(aboutGroup("火线控制器",{{"firewire_model","火线桥"},{"firewire_revision","芯片版本"},
             {"firewire_link","连接链路"},{"firewire_status","状态"}}));
         groups->addWidget(aboutGroup("数码后背",{{"back","型号"},{"back_serial","后背序列号"},{"exposures","累计拍摄"}}));

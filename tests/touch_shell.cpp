@@ -1375,12 +1375,21 @@ static int checkR62AboutEdge(QWidget *root){
     wait(450);button("系统")->click();
     checkEventually([&]{return button("关于本机     ›")!=nullptr;},"R62 System exposes About");
     button("关于本机     ›")->click();
-    auto *about=root->findChild<QWidget*>("aboutFlatPage");
-    checkEventually([&]{return about&&about->isVisible();},"R62 About displays through real settings route");
+    QWidget *about=nullptr;
+    checkEventually([&]{
+        for(auto *label:root->findChildren<QLabel*>("aboutValue")){
+            if(!label->isVisible()||label->property("aboutField")!="model")continue;
+            for(auto *w=label->parentWidget();w&&!qobject_cast<QScrollArea*>(w);w=w->parentWidget()){
+                if(w->layout()&&w->layout()->count()==6&&w->findChildren<QLabel*>("aboutValue").size()==35){
+                    about=w;return true;
+                }
+            }
+        }
+        return false;
+    },"Original six About groups are reachable and retain all 35 fields");
     wait(350);
-    check(!root->findChild<QPushButton*>("aboutDetailsToggle"),"About no longer folds");
-    check(about->findChildren<QLabel*>("aboutValue").size()==35,"every original About field retained");
-    check(about->layout()->count()==7,"all About groups remain one vertical column");
+    check(!root->findChild<QWidget*>("aboutFlatPage"),"R62 custom layout has been removed");
+    check(!root->findChild<QPushButton*>("aboutDetailsToggle"),"Original About does not fold");
     QScrollArea *area=nullptr;
     for(auto *w=about->parentWidget();w;w=w->parentWidget())
         if((area=qobject_cast<QScrollArea*>(w)))break;
@@ -1405,7 +1414,7 @@ static int checkR62AboutEdge(QWidget *root){
     sendTouch(view,QEvent::TouchBegin,edge);sendTouch(view,QEvent::TouchUpdate,edge-QPoint(0,100));
     sendTouch(view,QEvent::TouchEnd,edge-QPoint(0,100));wait(250);
     check(root->property("currentPage")=="settings","edge swipe at bottom cannot dismiss Settings");
-    qInfo()<<"R62 single-column 35 About fields + edge tap, drag and bottom boundary passed";
+    qInfo()<<"Original six-group 35-field About + edge tap, drag and bottom boundary passed";
     return 0;
 }
 int main(int argc,char**argv){QApplication app(argc,argv);
