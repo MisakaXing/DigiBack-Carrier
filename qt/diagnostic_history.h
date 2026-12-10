@@ -262,7 +262,7 @@ public:
             .arg(light?"#f2f4f7":"#2b3037",light?"#d8dfe7":"#424a54",canvas));
         detail=new QTextBrowser;
         detail->setFrameShape(QFrame::NoFrame);
-        detail->setStyleSheet(QString("QTextBrowser{background:%1;color:%2;border:none;font-size:23px}")
+        detail->setStyleSheet(QString("QTextBrowser{background:%1;color:%2;border:none;font-size:29px}")
             .arg(canvas,light?"#20242a":"#f2f4f7"));
         detail->document()->setDocumentMargin(16);
         detail->document()->setDefaultStyleSheet(QString("a{color:%1;text-decoration:none} h3{margin-top:18px} p{margin:7px 0}").arg(light?"#0865ae":"#79bfff"));

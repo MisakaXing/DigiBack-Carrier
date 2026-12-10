@@ -881,7 +881,7 @@ class ApplianceSettings : public QObject {
         apply->setProperty("dialogPrimary",true);
         cancel->setProperty("dialogCancel",true);
         buttons->addWidget(cancel,1);buttons->addWidget(apply,1);
-        layout->addLayout(buttons);
+        dialog.pinActions(buttons);
         const auto valid=[=]{
             const int bytes=password->text().toUtf8().size();
             apply->setEnabled(!ssid->text().isEmpty()&&ssid->text().toUtf8().size()<=32&&

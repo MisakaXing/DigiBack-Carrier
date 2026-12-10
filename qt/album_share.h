@@ -231,10 +231,11 @@ public:
         dialog.body->addLayout(touchKeyboard(&dialog,dialog.body,inputs,name));
         auto *buttons=new QHBoxLayout;
         cancel->setProperty("dialogCancel",true);
-        buttons->addWidget(cancel,1);buttons->addWidget(save,1);dialog.body->addLayout(buttons);
+        buttons->addWidget(cancel,1);buttons->addWidget(save,1);dialog.pinActions(buttons);
         auto *state=new QLabel;
         state->setWordWrap(true);
-        dialog.body->insertWidget(dialog.body->count()-1,state);
+        dialog.body->addWidget(state);
+        state->hide();
         const auto validate=[=]{
             save->setEnabled(!name->text().trimmed().isEmpty()&&!host->text().trimmed().isEmpty()&&
                              port->hasAcceptableInput());
@@ -245,7 +246,7 @@ public:
         connect(save,&QPushButton::clicked,&dialog,[&,state,validate]{
             save->setEnabled(false);
             for(auto *field:inputs)field->setEnabled(false);
-            state->setText("正在保存 FTP 服务器…");error->hide();
+            state->show();state->setText("正在保存 FTP 服务器…");error->hide();
             request(&dialog,"ftp-save",{{"name",name->text().trimmed()},{"host",host->text().trimmed()},
                 {"port",port->text().toInt()},{"user",user->text().isEmpty()?"anonymous":user->text()},
                 {"password",password->text()},{"directory",directory->text().isEmpty()?"/":directory->text()},{"tls",tls->isChecked()}},

@@ -286,7 +286,18 @@ private:
 class CardDialog : public QDialog {
     QWidget *card;
     int widthHint;
+    QWidget *footer=nullptr;
 public:
+    // Keep confirm/cancel reachable even when the keyboard and form must scroll.
+    void pinActions(QHBoxLayout *actions) {
+        Q_ASSERT(!footer);
+        footer=new QWidget(this);
+        footer->setObjectName("dialogCard");
+        footer->setAttribute(Qt::WA_StyledBackground);
+        actions->setContentsMargins(24,6,24,12);
+        footer->setLayout(actions);
+        static_cast<QVBoxLayout*>(layout())->addWidget(footer);
+    }
     QVBoxLayout *body;
     CardDialog(QWidget *parent,const QString &title,int width,bool scrollCard=true)
         :QDialog(parent,Qt::Dialog|Qt::FramelessWindowHint),widthHint(width){
@@ -315,7 +326,7 @@ public:
     QSize sizeHint() const override {
         const auto available=parentWidget()?parentWidget()->size():QSize(1920,1080);
         return {qMin(widthHint,qMax(280,available.width()-40)),
-                qMin(card->sizeHint().height(),qMax(280,available.height()-44))};
+                qMin(card->sizeHint().height()+(footer?footer->sizeHint().height()+layout()->spacing():0),qMax(280,available.height()-44))};
     }
 protected:
     void showEvent(QShowEvent *event) override {

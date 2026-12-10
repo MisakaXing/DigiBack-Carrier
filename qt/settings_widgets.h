@@ -25,9 +25,12 @@ inline void sizeAction(QPushButton *button, int height=108) {
 }
 
 inline QHBoxLayout *touchKeyboard(QDialog *dialog,QVBoxLayout *layout,const QList<QLineEdit*> &fields,QLineEdit *initial) {
-    const auto keyButton=[](const QString &text){
+    const bool compact=dialog->parentWidget() && dialog->parentWidget()->height()<820;
+    layout->setContentsMargins(24,compact?12:20,24,compact?10:16);
+    layout->setSpacing(compact?6:10);
+    const auto keyButton=[compact](const QString &text){
         auto *key=new QPushButton(text);
-        sizeAction(key,68);
+        sizeAction(key,compact?54:68);
         key->setFocusPolicy(Qt::NoFocus);
         return key;
     };
