@@ -109,16 +109,25 @@ class SmbWire(unittest.TestCase):
             daemon.addShare("PHOTOS",str(root/"photos"))
             daemon.addCredential("camera",0,compute_lmhash("secret").hex(),compute_nthash("secret").hex())
             port=daemon.getServer().server_address[1]
-            t=threading.Thread(target=daemon.getServer().serve_forever,daemon=True);t.start()
+            t=threading.Thread(target=daemon.start,daemon=True);t.start()
             try:
                 store=rs.Profiles(root/"ftp.json",lambda path,blob:path.write_bytes(blob))
                 profile=dict(name="test",protocol="smb",host="127.0.0.1",port=port,user="camera",password="secret",share="PHOTOS")
                 sid=store.change(profile)["servers"][0]["id"]
+                rootid=store.change({**profile,"share":"","directory":"/"})["saved_id"]
+                namespace=rs.browse(store,{"server":rootid})
+                self.assertTrue(namespace["namespace_root"])
+                self.assertTrue(rs.probe(store,{"server":rootid}).get("browse_only"))
+                self.assertEqual(namespace["folders"],[{"name":"PHOTOS","path":"PHOTOS"}])
+                child=rs.browse(store,{"server":rootid,"folder":"PHOTOS"})
+                self.assertEqual(child["folders"],[{"name":"中文","path":"PHOTOS/中文"}])
+                self.assertFalse(child["namespace_root"])
+                self.assertIn("error",rs.send(store,{"server":rootid},[]))
                 self.assertEqual(rs.browse(store,{"server":sid})["folders"],[{"name":"中文","path":"中文"}])
                 data={"server":sid,"folder":"中文"}
                 def entry(content):
                     return [("photo.jpg",len(content),lambda:io.BytesIO(content))]
-                result=rs.send(store,data,entry(b"photo"))
+                result=rs.send(store,{"server":rootid,"folder":"PHOTOS/中文"},entry(b"photo"))
                 self.assertEqual(result["files"],1,result)
                 result=rs.send(store,data,entry(b"replacement"))
                 self.assertIn("error",result)

@@ -19,7 +19,18 @@ class AlbumShare final : public QObject {
     QString action,remoteOrigin;
     QJsonObject result;
     std::function<void()> filesChanged;
-    bool jobRunning=false;
+    bool jobRunning=false,cancelSend=false;
+    quint64 sendGeneration=0;
+    QElapsedTimer sendClock;
+    QJsonObject pendingMeter;
+    bool meterScheduled=false;
+    void showMeter(){
+        meterScheduled=false;
+        if(!operation||pendingMeter.isEmpty()||cancelSend)return;
+        const auto row=pendingMeter;pendingMeter={};
+        operation->transfer(qint64(row["sent_bytes"].toDouble()),qint64(row["total_bytes"].toDouble()),
+                            qint64(row["bytes_per_second"].toDouble()));
+    }
 
     static QString tool(){
         return qEnvironmentVariable("PHASEONE_SHARE_HELPER",
@@ -60,7 +71,7 @@ class AlbumShare final : public QObject {
         QObject::connect(deadline,&QTimer::timeout,job,[finish,action]{
             finish({{"error",action=="remote-probe"?"探测超时，临时探测文件的清理状态未知":"远程存储操作超时，请检查网络后重试"}});
         });
-        deadline->start(action=="remote-probe"?7000:action=="remote-browse"?15000:5000);
+        deadline->start(action=="remote-probe"?7000:(action=="remote-browse"||action=="remote-mkdir")?15000:5000);
         job->start("python3",{tool(),action});
         job->write(QJsonDocument(data).toJson(QJsonDocument::Compact));
         job->closeWriteChannel();
@@ -156,6 +167,18 @@ private:
             const auto row=QJsonDocument::fromJson(input.left(end)).object();
             input.remove(0,end+1);
             if(row.isEmpty())continue;
+            if(action=="remote-send"&&row["event"].toString()=="transfer"){
+                if(!row["sent_bytes"].isDouble()||!row["total_bytes"].isDouble()||!row["bytes_per_second"].isDouble())continue;
+                pendingMeter=row;
+                if(!meterScheduled){
+                    meterScheduled=true;
+                    const auto token=sendGeneration;
+                    QTimer::singleShot(int(qMax<qint64>(0,200-sendClock.elapsed())),this,[this,token]{
+                        if(token==sendGeneration&&jobRunning)showMeter();
+                    });
+                }
+                continue;
+            }
             result=row;
             if(row["ready"].toBool())ready(row);
         }
@@ -175,7 +198,22 @@ private:
             const QString why=result.value("error").toString("未收到有效的传输完成回执，请检查目的地。");
             message=ok?receipt:(receipt.isEmpty()?why:why+"\n"+receipt);
         }
-        if(operation)operation->finish(ok,message);
+        if(action=="remote-send"&&operation){
+            if(cancelSend && !ok)message="已取消发送。已完成的文件会保留，请检查目标文件夹。";
+            const auto panel=operation;
+            if(!pendingMeter.isEmpty()){
+                const auto sample=pendingMeter;pendingMeter={};
+                QTimer::singleShot(int(qMax<qint64>(0,200-sendClock.elapsed())),panel,[panel,sample]{
+                    if(panel)panel->transfer(qint64(sample["sent_bytes"].toDouble()),qint64(sample["total_bytes"].toDouble()),
+                                             qint64(sample["bytes_per_second"].toDouble()));
+                });
+            }
+            // Even a very small file has three discernible states. Never mark
+            // a byte counter as success: only a validated helper receipt can do that.
+            QTimer::singleShot(int(qMax<qint64>(150,420-sendClock.elapsed())),panel,[panel,ok,message]{
+                if(panel)panel->finish(ok,message);
+            });
+        }else if(operation)operation->finish(ok,message);
         else if(!ok){
             auto *message=new TouchSettings::OperationDialog(owner,"共享已中断",{}, {},{},false);
             message->setProperty("albumDialog",true);
@@ -191,7 +229,18 @@ private:
         operation=new TouchSettings::OperationDialog(owner,title,description,confirmLabel,
             [this,op,data,deleting](TouchSettings::OperationDialog *dialog){
                 if(jobRunning)return;
-                dialog->loading(deleting?"正在删除照片…":"正在处理照片…");
+                dialog->loading(op=="remote-send"?"准备发送中":deleting?"正在删除照片…":"正在处理照片…");
+                if(op=="remote-send"){
+                    sendClock.start();++sendGeneration;pendingMeter={};meterScheduled=false;cancelSend=false;
+                    dialog->allowTransferCancel([this]{
+                        if(!jobRunning||action!="remote-send")return;
+                        cancelSend=true;process.terminate();
+                        const auto token=sendGeneration;
+                        QTimer::singleShot(5000,this,[this,token]{
+                            if(jobRunning&&token==sendGeneration&&action=="remote-send"&&cancelSend)process.kill();
+                        });
+                    });
+                }
                 action=op;result={};input.clear();jobRunning=true;
                 process.start("python3",{tool(),op});
                 process.write(QJsonDocument(data).toJson(QJsonDocument::Compact));

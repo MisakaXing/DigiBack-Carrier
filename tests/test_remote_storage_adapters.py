@@ -58,6 +58,19 @@ class Adapters(unittest.TestCase):
         with self.assertRaises(r.DavStatus):
             c.put("/","a",io.BytesIO(),0)
         self.assertEqual(c.req.call_count,1)
+    def test_progress_tracks_successfully_consumed_blocks_and_rate(self):
+        now=[0.0]; events=[]
+        meter=r.SendMeter(6,events.append,lambda:now[0])
+        meter.advance(force=True)
+        reader=r.SizedReader(io.BytesIO(b"abcdef"),6,meter.advance)
+        self.assertEqual(reader.read(2),b"ab")
+        self.assertEqual(events[-1]["sent_bytes"],0)
+        now[0]=0.25
+        self.assertEqual(reader.read(2),b"cd")
+        self.assertEqual(events[-1],{"event":"transfer","sent_bytes":2,"total_bytes":6,"bytes_per_second":8})
+        # Simulate the second write failing: no next read, no credit for it.
+        self.assertEqual(meter.sent,2)
+
     def test_size_change(self):
         for src,expected in [(b"a",3),(b"12345",2)]:
             prox=r.SizedReader(io.BytesIO(src),expected)

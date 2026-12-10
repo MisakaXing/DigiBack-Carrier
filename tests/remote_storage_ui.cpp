@@ -72,6 +72,9 @@ elif cmd == "remote-browse":
         raise AssertionError(data)
 elif cmd == "remote-send":
     (root/"sent").write_text(json.dumps(data))
+    for n in (0,512,1024):
+        print(json.dumps(dict(event="transfer",sent_bytes=n,total_bytes=1024,bytes_per_second=512)),flush=True)
+        time.sleep(0.25)
     result = (dict(error="远程目录没有写权限", files=1, folder=data["folder"]) if (root/"fail").exists()
               else dict(files=2, folder=data["folder"]))
 else:
@@ -173,11 +176,11 @@ print(json.dumps(result))
                 auto *port=d->findChild<QLineEdit*>("port");
                 if(protocolPass==0)port->setText("8443");
                 if(protocolPass==1)require(port->text()=="8443"&&b->text().contains("WebDAV"),"cancel preserves custom port");
-                if(protocolPass==2)require(port->text()=="445"&&!d->findChild<QLineEdit*>("share")&&d->findChild<QPushButton*>("remoteFieldLabel_directory")->text().endsWith("*"),"SMB selection updates port and shared-folder field");
+                if(protocolPass==2)require(port->text()=="445"&&!d->findChild<QLineEdit*>("share")&&d->findChild<QPushButton*>("remoteFieldLabel_directory")->text().contains("选填"),"SMB selection updates port and shared-folder field");
                 if(protocolPass==2&&qEnvironmentVariableIsSet("PHASEONE_TEST_SMB_FORM")){
                     auto *dir=d->findChild<QLineEdit*>("directory");auto *save=button(d,"remoteSave");
-                    name->setText("Studio");host->setText("localhost");port->clear();dir->setText("/");
-                    require(!save->isEnabled(),"bare SMB root is not a share");
+                    name->setText("Studio");host->setText("localhost");port->clear();require(dir->text()=="/","SMB default namespace root");
+                    require(save->isEnabled(),"SMB namespace root accepted");
                     dir->setText("/Photos/../escape");require(!save->isEnabled(),"parent traversal rejected");
                     dir->setText("/Photos/2026");require(save->isEnabled(),"blank port and credentials allow saving SMB");
                     ++step;QTimer::singleShot(0,save,[save]{save->click();});return;
@@ -362,7 +365,7 @@ print(json.dumps(result))
         }else if(step==5&&page=="folders"){
             auto *list=d->findChild<QListWidget*>("remoteFolders");
             if(!list||list->count()!=1||!list->item(0)->text().contains("客户交付"))return;
-            ++step;QTimer::singleShot(0,list,[list]{emit list->itemClicked(list->item(0));});
+            ++step;QTimer::singleShot(0,list,[list,d]{emit list->itemClicked(list->item(0));d->findChild<QPushButton*>("remoteOpenFolder")->click();});
         }else if(step==6&&page=="folders"){
             auto *path=d->findChild<QLabel*>("remotePath");
             if(path&&path->text().contains("/photos/客户交付")&&text().contains("没有子文件夹")){
@@ -382,11 +385,21 @@ print(json.dumps(result))
     sharing.choose(QJsonArray{QJsonObject{{"jpeg","/fixture/preview.jpg"},{"raw","/fixture/source.IIQ"}}},"internal",{});
     QFile sent(scratch.filePath("sent"));
     auto completed=[&]{return button(QApplication::activeModalWidget(),"完成")!=nullptr;};
+    bool sawPrepare=false,sawHalf=false;
     while((sharing.busy()||step<8||!sent.exists()||!completed())&&watchdog.isActive()){
+        if(auto *dialog=QApplication::activeModalWidget()){
+            const auto *m=dialog->findChild<QWidget*>("operationMark");
+            for(const auto *label:dialog->findChildren<QLabel*>()){
+                const auto text=label->text();
+                sawPrepare|=m&&m->property("operationState")==int(TouchSettings::StatusMark::Loading)&&text=="准备发送中";
+                sawHalf|=m&&m->property("operationState")==int(TouchSettings::StatusMark::Transfer)&&text.contains("50%")&&text.contains("512 B / 1.0 KiB")&&text.contains("512 B/s");
+            }
+        }
         QEventLoop loop;
         QTimer::singleShot(25,&loop,&QEventLoop::quit);
         loop.exec();
     }
+    require(sawPrepare&&sawHalf,"prepare spinner and measured 50% transmission are shown before outcome");
     QFile attempts(scratch.filePath("denied"));
     require(attempts.open(QIODevice::ReadOnly)&&attempts.readAll()=="2","one user retry; no duplicate probe");
     require(step==8&&sent.open(QIODevice::ReadOnly),"share sent only after confirmation");

@@ -99,7 +99,9 @@ def clean(row):
     if key and not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}=?", key):
         raise ValueError("SFTP 主机指纹须为 SHA256 格式")
     share = text(row.get("share",""))
-    if p == "smb":
+    if p == "smb" and not share and directory != "/":
+        raise ValueError("SMB 服务器根目录配置无效")
+    if p == "smb" and share:
         leaf(share)
         if any(c in share for c in ':*?"<>|'):
             raise ValueError("SMB 共享名称无效")
@@ -249,6 +251,9 @@ class FTP:
         self.c.cwd(name)
         return name
 
+    def mkdir(self,path):
+        self.c.mkd(path)
+
     def put(self,folder,name,stream,length):
         tmp=".digiback-"+uuid.uuid4().hex+".part"
         try:
@@ -291,6 +296,9 @@ class SFTP:
     def directories(self,path):
         return [e.filename for e in bounded(self.c.listdir_iter(path,read_aheads=1)) if e.st_mode is not None and stat.S_ISDIR(e.st_mode)]
 
+    def mkdir(self,path):
+        self.c.mkdir(path)
+
     def put(self,folder,name,stream,length):
         target=posixpath.join(folder,name)
         temp=posixpath.join(folder,".digiback-"+uuid.uuid4().hex+".part")
@@ -305,15 +313,47 @@ class SFTP:
             raise
 
 
+class SendMeter:
+    """Count payload handed to the transport, never confuse this with a publish receipt."""
+    def __init__(self,total,emit,clock=time.monotonic):
+        self.total=total
+        self.sent=self.last_sent=0
+        self.emit=emit
+        self.clock=clock
+        self.last=clock()
+        self.rate=0.0
+
+    def advance(self,n=0,force=False):
+        self.sent+=n
+        now=self.clock()
+        dt=now-self.last
+        if not self.emit or (not force and dt<0.16):
+            return
+        if dt>=0.08:
+            sample=(self.sent-self.last_sent)/dt
+            self.rate=sample if not self.rate else self.rate+(sample-self.rate)*min(1.,dt/0.6)
+            self.last,self.last_sent=now,self.sent
+        self.emit({"event":"transfer","sent_bytes":self.sent,"total_bytes":self.total,
+                   "bytes_per_second":round(self.rate)})
+
+
 class SizedReader:
-    def __init__(self,stream,length):
+    def __init__(self,stream,length,advance=None):
+        self.advance=advance
+        self.pending=0
         self.stream=stream
         self.left=length
 
     def read(self,n=-1):
+        # All four adapters write/send the previous block before asking for another.
+        # Counting here excludes the block on which a socket write failed.
+        if self.pending and self.advance:
+            self.advance(self.pending)
+        self.pending=0
         chunk=self.stream.read(min(self.left+1,262144 if n<0 else n))
         if len(chunk)>self.left or (not chunk and self.left):
             raise ValueError("照片传输期间大小发生变化，未发布")
+        self.pending=len(chunk)
         self.left-=len(chunk)
         return chunk
 
@@ -326,11 +366,95 @@ def copy(src,dest):
         dest.write(chunk)
 
 
+def smb_disk_shares(pipe):
+    """MS-SRVS 3.1.4.8 NetrShareEnum level 1, over the authenticated SMB IPC pipe.
+    Read-only enumeration. Restrict replies, offsets and call IDs before consuming
+    any server-supplied lengths; never follow servers or links in returned names.
+    """
+    import struct
+    def bad():
+        raise ValueError("无法读取 SMB 共享列表，可在挂载目录指定 /共享名")
+    def exact(n):
+        out=bytearray()
+        while len(out)<n:
+            piece=pipe.read(n-len(out))
+            if not piece: bad()
+            out.extend(piece)
+        return bytes(out)
+    def call(typ,call_id,body):
+        frame=struct.pack("<BBBB4sHHI",5,0,typ,3,b"\x10\x00\x00\x00",16+len(body),0,call_id)+body
+        if pipe.write(frame)!=len(frame): bad()
+        expected=12 if typ==11 else 2
+        chunks=bytearray()
+        for i in range(128):
+            v,minor,kind,flags,drep,size,auth,cid=struct.unpack("<BBBB4sHHI",exact(16))
+            if (v,minor,kind,drep,auth,cid)!=(5,0,expected,b"\x10\x00\x00\x00",0,call_id) or size<16 or bool(flags&1)!=(i==0):bad()
+            part=exact(size-16)
+            if kind==2:
+                if len(part)<8 or struct.unpack_from("<H",part,4)[0]!=0:bad()
+                part=part[8:]
+            chunks.extend(part)
+            if len(chunks)>1024*1024:bad()
+            if flags&2:return bytes(chunks)
+        bad()
+    def syntax(value,major,minor):
+        return uuid.UUID(value).bytes_le+struct.pack("<HH",major,minor)
+    ndr=syntax("8a885d04-1ceb-11c9-9fe8-08002b104860",2,0)
+    srv=syntax("4b324fc8-1670-01d3-1278-5a47bf6ee188",3,0)
+    ack=call(11,1,struct.pack("<HHIB3xHBB",4280,4280,0,1,0,1,0)+srv+ndr)
+    if len(ack)<10:bad()
+    k=(10+struct.unpack_from("<H",ack,8)[0]+3)&~3
+    if len(ack)<k+28 or ack[k]!=1 or ack[k+4:k+8]!=bytes(4) or ack[k+8:k+28]!=ndr:bad()
+    def page(buf):
+        index=0
+        def u32():
+            nonlocal index
+            if index+4>len(buf):bad()
+            n=struct.unpack_from("<I",buf,index)[0];index+=4
+            return n
+        def string():
+            nonlocal index
+            maximum,offset,count=u32(),u32(),u32()
+            if offset or count>maximum or count<1 or count>65536 or index+count*2>len(buf):bad()
+            raw=buf[index:index+count*2];index=(index+count*2+3)&~3
+            if raw[-2:]!=bytes(2):bad()
+            return raw[:-2].decode("utf-16-le")
+        if (u32(),u32())!=(1,1) or not u32():bad()
+        count,arr=u32(),u32()
+        if count>LIMIT or (count and not arr) or (arr and u32()!=count):bad()
+        items=[(u32(),u32(),u32()) for _ in range(count)]
+        names=[]
+        for name,stype,comment in items:
+            value=string() if name else ""
+            if comment:string()
+            if (stype & 255)==0 and value and not value.endswith("$") and not any(c in value for c in ':*?"<>|'):
+                try: names.append(leaf(value))
+                except ValueError: pass
+        u32() # TotalEntries is advisory, never an allocation size.
+        resume=u32() and u32()
+        status=u32()
+        if index!=len(buf) or status not in (0,234):bad()
+        return names,resume,status
+    result=[];resume=0
+    for n in range(32):
+        # ServerName NULL; SHARE_ENUM_STRUCT(level=1, empty container); resume handle.
+        req=struct.pack("<9I",0,1,1,0x20000,0,0,32768,0x20004,resume)
+        names,nxt,status=page(call(0,n+2,struct.pack("<IHH",len(req),0,15)+req))
+        result.extend(names)
+        if len(result)>LIMIT:bad()
+        if not status:return result
+        if nxt==resume or not nxt:bad()
+        resume=nxt
+    bad()
+
+
 class SMB:
     def __init__(self,r):
         import smbclient
         self.s=smbclient
-        self.root="\\\\"+r["host"]+"\\"+leaf(r["share"])
+        self.host=r["host"]
+        self.namespace=not r.get("share")
+        self.root=chr(92)*2+self.host+(chr(92)+leaf(r["share"]) if not self.namespace else "")
         self.cache={}
         self.opts=dict(port=r["port"],connection_cache=self.cache,connection_timeout=TIMEOUT)
         self.s.register_session(r["host"],username=r.get("user") or None,password=r.get("password") or None,**self.opts)
@@ -345,7 +469,17 @@ class SMB:
         return self.root+p.replace("/","\\")
 
     def directories(self,path):
+        if self.namespace and path=="/":
+            pipe=self.root+chr(92)+"IPC$"+chr(92)+"srvsvc"
+            try:
+                with self.s.open_file(pipe,"r+b",buffering=0,file_type="pipe",share_access="rw",**self.opts) as stream:
+                    return smb_disk_shares(stream)
+            except Exception as error:
+                raise ValueError("不能枚举 SMB 共享，请检查权限或将挂载目录设为 /共享名") from error
         return [e.name for e in bounded(self.s.scandir(self.path(path),**self.opts)) if e.is_dir(follow_symlinks=False)]
+
+    def mkdir(self,path):
+        self.s.mkdir(self.path(path),**self.opts)
 
     def put(self,folder,name,stream,length):
         temp=self.path(posixpath.join(folder,".digiback-"+uuid.uuid4().hex+".part"))
@@ -450,6 +584,9 @@ class DAV:
             raise ValueError("根目录不存在、不是目录或服务器拒绝访问")
         return found
 
+    def mkdir(self,path):
+        self.req("MKCOL",path,expected=(201,))
+
     def put(self,folder,name,stream,length):
         temp=posixpath.join(folder,".digiback-"+uuid.uuid4().hex+".part")
         # Do not delete on an explicit 412: that object is owned by someone else.
@@ -515,6 +652,22 @@ def checked_folder(client,row,folder):
     return current
 
 
+def mkdir(profiles,data):
+    row=profiles.get(data.get("server"))
+    folder=relative(data.get("folder",""))
+    name=leaf(data.get("name"))
+    if not name.strip() or len(name.encode("utf-8"))>255:
+        raise ValueError("文件夹名称为空或过长")
+    if row.get("protocol")=="smb" and (any(c in name for c in ':*?"<>|') or name.endswith((" ","."))):
+        raise ValueError("该文件夹名称不适用于 SMB")
+    if row.get("protocol")=="smb" and not row.get("share") and not folder:
+        raise ValueError("请先选择 SMB 共享，服务器根目录不可写入")
+    with connection(row) as client:
+        parent=checked_folder(client,row,folder)
+        client.mkdir(posixpath.join(parent,name))
+    return {"folder":posixpath.join(folder,name)}
+
+
 def browse(profiles,data):
     row=profiles.get(data.get("server"))
     folder=relative(data.get("folder",""))
@@ -526,23 +679,35 @@ def browse(profiles,data):
             except ValueError:
                 continue
             dirs.append(name)
-    return {"folder":folder,"folders":[{"name":n,"path":posixpath.join(folder,n)} for n in sorted(set(dirs),key=lambda n:(n.casefold(),n))]}
+    return {"namespace_root":row["protocol"]=="smb" and not row.get("share") and not folder,"folder":folder,"folders":[{"name":n,"path":posixpath.join(folder,n)} for n in sorted(set(dirs),key=lambda n:(n.casefold(),n))]}
 
 
-def send(profiles,data,entries):
+def send(profiles,data,entries,emit=None):
     row=profiles.get(data.get("server"))
     folder=relative(data.get("folder",""))
     path=absolute(row,folder)
     count=0
+    if row.get("protocol")=="smb" and not row.get("share") and not folder:
+        return {"error":"请先选择 SMB 共享，服务器根目录不能保存文件","files":0,"folder":folder}
     try:
         with connection(row) as client:
             path=checked_folder(client,row,folder)
             if isinstance(client,FTP):
                 folder=posixpath.join(folder,client.start(path))
+            entries=list(entries)
+            meter=SendMeter(sum(length for _,length,_ in entries),emit)
+            meter.advance(force=True)
             for name,length,opener in entries:
                 leaf(name)
                 with opener() as source:
-                    client.put(path,name,SizedReader(source,length),length)
+                    reader=SizedReader(source,length,meter.advance)
+                    client.put(path,name,reader,length)
+                    # A transport may consume exactly Content-Length without an EOF read.
+                    if reader.left:
+                        raise ValueError("传输长度不完整")
+                    if reader.pending:
+                        meter.advance(reader.pending)
+                meter.advance(force=count+1==len(entries))
                 count+=1
     except ValueError as error:
         return {"error":str(error),"files":count,"folder":folder}
@@ -577,6 +742,11 @@ def probe(profiles,data):
                 client.start_reuse()
             connected=True
             state={"status":"yellow","message":"服务器可达，但读写验证失败或超时"}
+            if isinstance(client,SMB) and client.namespace:
+                state={"status":"yellow","message":"不能枚举共享，请检查权限或指定 /共享名"}
+                shares=client.directories("/")
+                return {"status":"green" if shares else "yellow","browse_only":bool(shares),
+                        "message":"可浏览共享；选定具体目录后才能写入" if shares else "未发现可浏览的磁盘共享"}
             try:
                 if isinstance(client,FTP):
                     c=client.c

@@ -6,6 +6,7 @@
 #include "touch_motion.h"
 #include <QtWidgets>
 #include <functional>
+#include <cmath>
 #include "touch_action.h"
 
 namespace TouchSettings {
@@ -223,7 +224,7 @@ private:
 
 class StatusMark final : public QWidget {
 public:
-    enum State { Idle, Loading, Success, Failure };
+    enum State { Idle, Loading, Success, Failure, Transfer };
     explicit StatusMark(QWidget *parent=nullptr,int size=48):QWidget(parent){
         setFixedSize(size,size);
         setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -235,10 +236,28 @@ public:
         connect(&transition,&QVariantAnimation::finished,this,[this]{
             setProperty("settingsLivePaint",state==Loading);
         });
+        arcMotion.setEasingCurve(QEasingCurve::OutCubic);
+        connect(&arcMotion,&QVariantAnimation::valueChanged,this,[this](const QVariant &v){
+            fraction=v.toReal();update();
+        });
         hide();
+    }
+    void setTransfer(qreal value){
+        value=qBound(0.,value,1.);
+        if(state!=Transfer){
+            entryAngle=angle;fraction=0;setState(Transfer);
+            transition.setDuration(TouchMotion::duration(170));
+            transition.setStartValue(0.);transition.setEndValue(1.);transition.start();
+        }
+        if(qFuzzyCompare(value+1,target+1))return;
+        target=value;arcMotion.stop();arcMotion.setDuration(TouchMotion::duration(140));
+        arcMotion.setStartValue(fraction);arcMotion.setEndValue(value);arcMotion.start();
     }
     void setState(State next){
         if(state==next)return;
+        fromTransfer=state==Transfer;
+        if(next!=Transfer){arcMotion.stop();target=-1;}
+        transition.stop();reveal=0;
         state=next;
         setProperty("settingsLivePaint",next!=Idle);
         setProperty("operationState",int(next));
@@ -267,11 +286,23 @@ protected:
         p.drawEllipse(circle);
         p.setPen(QPen(color,4,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
         if(state==Loading){p.drawArc(circle,-angle*16,112*16);return;}
-        p.drawArc(circle,90*16,-qRound(reveal*360*16));
+        if(state==Transfer){
+            // Same start and end points as the rotating arc, traversed clockwise.
+            const qreal start=112.-entryAngle;
+            const qreal shortest=std::remainder(90.-start,360.);
+            p.drawArc(circle,qRound((start+shortest*reveal)*16),
+                      -qRound((112.*(1.-reveal)+fraction*360.*reveal)*16));
+            return;
+        }
+        p.drawArc(circle,90*16,-qRound((fromTransfer?(fraction+(1.-fraction)*reveal):reveal)*360*16));
         p.setOpacity(reveal);
         drawOutcome(p,QPointF(32,32),1.,state==Success);
     }
 private:
+    QVariantAnimation arcMotion;
+    qreal fraction=0,target=-1;
+    bool fromTransfer=false;
+    int entryAngle=0;
     State state=Idle;
     int angle=0;
     qreal reveal=1;
@@ -514,7 +545,10 @@ public:
             buttons->addWidget(b,1);
         }
         body->addLayout(buttons);
-        connect(cancel,&QPushButton::clicked,this,&QDialog::reject);
+        connect(cancel,&QPushButton::clicked,this,[this]{
+            if(busy&&stopTransfer){cancel->setEnabled(false);stopTransfer();}
+            else reject();
+        });
         if(holdConfirm)holdConfirm->confirmed=[this,submitted]{if(!busy&&!complete)submitted(this);};
         connect(confirm,&QPushButton::clicked,this,[this,submitted]{
             if(complete){accept();return;}
@@ -540,6 +574,20 @@ public:
         message->setText(DisplayPaths::text(text));
         cancel->hide();confirm->hide();detail->hide();toggleDetail->hide();
         mark->setState(StatusMark::Loading);
+    }
+    void allowTransferCancel(std::function<void()> stop){
+        stopTransfer=std::move(stop);cancel->setText("取消发送");cancel->show();
+    }
+    void transfer(qint64 sent,qint64 total,qint64 rate){
+        if(!busy||complete||sent<0||total<sent||rate<0)return;
+        auto fmt=[](qint64 n){
+            static const char *units[]={"B","KiB","MiB","GiB","TiB"};int i=0;double d=n;
+            while(d>=1024.&&i<4){d/=1024.;++i;}
+            return QString::number(d,'f',i?1:0)+" "+units[i];
+        };
+        mark->setTransfer(total?double(sent)/double(total):0.);
+        message->setText(QString("%1  %2%\n%3 / %4    %5/s").arg(total&&sent==total?"正在确认传输":"正在发送")
+                         .arg(total?int(100.*double(sent)/double(total)):0).arg(fmt(sent),fmt(total),fmt(rate)));
     }
     void finish(bool ok,const QString &text){
         if(busy&&loadingClock.elapsed()<220){
@@ -567,6 +615,7 @@ protected:
         else CardDialog::closeEvent(event);
     }
 private:
+    std::function<void()> stopTransfer;
     QLabel *message;
     QPushButton *cancel,*confirm,*toggleDetail;
     HoldAction *holdConfirm;

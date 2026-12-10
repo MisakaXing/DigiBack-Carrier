@@ -243,6 +243,11 @@ private:
         auto *user=field("用户名（选填）","user",basic,3,0),*pass=field("密码（选填）","password",basic,3,1);
         auto *directoryLabel=directory->parentWidget()->findChild<QPushButton*>("remoteFieldLabel_directory");
         auto splitSmb=[](const QString &value,QString *share,QString *subdir){
+            if(value.isEmpty()||value=="/"){
+                if(share)share->clear();
+                if(subdir)*subdir="/";
+                return true;
+            }
             QString path=value;
             if(path.startsWith('/'))path.remove(0,1);
             if(path.endsWith('/'))path.chop(1);
@@ -260,7 +265,7 @@ private:
             if(subdir)*subdir="/"+parts.join('/');
             return true;
         };
-        QString smbDraft,otherDraft=profile["directory"].toString("/");
+        QString smbDraft="/",otherDraft=profile["directory"].toString("/");
         if(protocol=="smb"&&!profile["share"].toString().isEmpty()){
             smbDraft="/"+profile["share"].toString();
             if(otherDraft!="/"&&!otherDraft.isEmpty())smbDraft+=(otherDraft.startsWith('/')?"":"/")+otherDraft;
@@ -315,9 +320,9 @@ private:
             protocolButton->setEnabled(profile.isEmpty()&&!protocols.isEmpty());
             protocolLabel->setEnabled(protocolButton->isEnabled());
             protocolButton->setAccessibleName("协议："+protocolTitle(protocol));
-            const QString title=protocol=="smb"?"挂载目录 *":"挂载目录（选填）";
+            const QString title="挂载目录（选填）";
             directoryLabel->setText(title);directory->setAccessibleName(title);
-            directory->setPlaceholderText(protocol=="smb"?"/Photos/2026":"/");
+            directory->setPlaceholderText("/");
             port->setPlaceholderText(QString::number(protocolPort(protocol)));
             pin->parentWidget()->setVisible(protocol=="sftp");
             const auto typed=name->text();
@@ -405,27 +410,57 @@ private:
         });
         return d.exec()==QDialog::Accepted;
     }
+    class FolderPathLabel final : public QLabel {
+        QString fullPath;
+        void refreshText(){setText(fontMetrics().elidedText(fullPath,Qt::ElideMiddle,qMax(1,contentsRect().width()-38)));}
+    public:
+        FolderPathLabel(){setTextFormat(Qt::PlainText);setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);}
+        void setPath(const QString &p){fullPath=p;setAccessibleName(p);setToolTip(p);refreshText();}
+    protected:
+        void resizeEvent(QResizeEvent *event)override{QLabel::resizeEvent(event);refreshText();}
+    };
+#ifdef PHASEONE_REMOTE_FOLDER_FIXTURE
+    friend struct RemoteFolderUiFixture;
+#endif
     bool pickRemoteFolder(const QJsonObject &server,QJsonObject &data,QString &shown){
         using namespace TouchSettings;
         RemoteDialog d(owner,"选择保存文件夹");remoteCard(d,"folders");
-        auto *path=remoteLabel();path->setObjectName("remotePath");
-        auto *navigation=new QHBoxLayout;
+        const bool compact=owner->height()<850;
         auto *back=control("返回");remoteHeader(d,back);
-        navigation->addWidget(path,4);auto *up=remoteButton(navigation,"上一级","remoteUp");d.body->addLayout(navigation);
-        auto *list=remoteList(d);list->setObjectName("remoteFolders");d.body->addWidget(list,1);
+        auto *path=new FolderPathLabel;path->setObjectName("remotePath");path->setWordWrap(false);d.body->addWidget(path);
+        auto *columns=new QHBoxLayout;columns->setSpacing(compact?12:20);d.body->addLayout(columns,1);
+        auto *places=new QFrame;places->setObjectName("remoteGroup");places->setMaximumWidth(compact?260:330);
+        auto *side=new QVBoxLayout(places);side->setContentsMargins(12,12,12,12);side->addWidget(remoteLabel("位置"));
+        auto *root=control(server["name"].toString());root->setObjectName("remoteRoot");side->addWidget(root);
+        auto *up=control("上一级");up->setObjectName("remoteUp");side->addWidget(up);side->addStretch();
+        columns->addWidget(places,1);
+        auto *list=remoteList(d);list->setObjectName("remoteFolders");list->setAccessibleName("文件夹列表");
+        columns->addWidget(list,4);
         auto *status=remoteLabel();d.body->addWidget(status);
         auto *bar=new QHBoxLayout;d.pinActions(bar);
-        auto *refresh=remoteButton(bar,"刷新","remoteRefresh"),*ok=remoteButton(bar,"存到这里","remoteChooseFolder",true);
+        auto *refresh=remoteButton(bar,"刷新","remoteRefresh");
+        auto *create=remoteButton(bar,"新建文件夹","remoteNewFolder");
+        auto *open=remoteButton(bar,"打开","remoteOpenFolder");
+        auto *ok=remoteButton(bar,"存到这里","remoteChooseFolder",true);
         connect(back,&QPushButton::clicked,&d,&QDialog::reject);
         QString current,attempt;int generation=0;QPointer<QProcess> activeBrowse;
         auto scopedPath=[&](const QString &relative){QString base=server["directory"].toString("/");
+            if(server["protocol"]=="smb"&&!server["share"].toString().isEmpty())
+                base="/"+server["share"].toString()+(base.startsWith('/')?base:"/"+base);
             if(!base.endsWith('/'))base+='/';return relative.isEmpty()?base:base+relative;};
+        bool ready=false;
+        QString chosen;
+        const auto clearChoice=[&]{chosen.clear();open->setEnabled(false);list->clearSelection();};
+        QObject gestureScope;
+        connect(QScroller::scroller(list->viewport()),&QScroller::stateChanged,&gestureScope,[&](QScroller::State state){
+            if(state==QScroller::Dragging||state==QScroller::Scrolling)clearChoice();
+        });
         std::function<void(QString)> browse=[&](QString relative){
             attempt=relative;int token=++generation;
             if(activeBrowse&&activeBrowse->state()!=QProcess::NotRunning)activeBrowse->kill();
-            path->setText(server["name"].toString()+"  ›  "+scopedPath(relative));ok->setEnabled(false);
-            list->clear();refresh->setEnabled(false);status->setStyleSheet({});status->setText("正在读取文件夹…");
-            up->setEnabled(!relative.isEmpty());
+            path->setPath(server["name"].toString()+"  ›  "+scopedPath(relative));ok->setEnabled(false);
+            ready=false;clearChoice();create->setEnabled(false);list->clear();refresh->setEnabled(false);status->setStyleSheet({});status->setText("正在读取文件夹…");
+            up->setEnabled(!relative.isEmpty());root->setEnabled(!relative.isEmpty());
             activeBrowse=request(&d,"remote-browse",{{"server",server["id"]},{"folder",relative}},[&,token,relative](QJsonObject r){
                 if(generation!=token)return;
                 refresh->setEnabled(true);
@@ -433,16 +468,59 @@ private:
                     status->setStyleSheet("color:#d34f4f");status->setText("● 不可用："+r["error"].toString("目录响应无效"));return;}
                 current=relative;
                 for(const auto &item:r["folders"].toArray()){
-                    const auto o=item.toObject();auto *entry=new QListWidgetItem(o["name"].toString()+"  ›",list);
-                    entry->setData(Qt::UserRole,o["path"].toString());entry->setSizeHint(QSize(0,96));}
-                status->setText(list->count()?"选择子文件夹，或存到当前目录。":"此目录没有子文件夹，可以存到这里。");
-                ok->setEnabled(true);
+                    const auto o=item.toObject();auto *entry=new QListWidgetItem(d.style()->standardIcon(QStyle::SP_DirIcon),o["name"].toString(),list);
+                    entry->setData(Qt::UserRole,o["path"].toString());entry->setSizeHint(QSize(0,compact?70:90));}
+                ready=true;
+                const bool writableLocation=!r["namespace_root"].toBool();
+                status->setText(!writableLocation?"请选择共享并点「打开」。":list->count()?"点选文件夹后点「打开」，或存到当前位置。":"此目录没有子文件夹，可以存到这里。");
+                ok->setEnabled(writableLocation);create->setEnabled(writableLocation);
             });
         };
         connect(up,&QPushButton::clicked,&d,[&]{int n=attempt.lastIndexOf('/');browse(n<0?QString():attempt.left(n));});
         connect(refresh,&QPushButton::clicked,&d,[&]{browse(attempt);});
-        connect(list,&QListWidget::itemClicked,&d,[&](QListWidgetItem *i){
-            const auto next=i->data(Qt::UserRole).toString();browse(next);});
+        connect(root,&QPushButton::clicked,&d,[&]{browse("");});
+        // Selection and navigation are independent: a synthesized release at the end
+        // of a drag can never open a directory or change the save destination.
+        connect(list,&QListWidget::itemClicked,&d,[&](QListWidgetItem *item){
+            if(!ready||list->verticalScrollBar()->isSliderDown()||
+               QScroller::scroller(list->viewport())->state()==QScroller::Scrolling)return;
+            chosen=item->data(Qt::UserRole).toString();open->setEnabled(!chosen.isEmpty());
+        });
+        connect(open,&QPushButton::clicked,&d,[&]{if(!chosen.isEmpty())browse(QString(chosen));});
+        connect(create,&QPushButton::clicked,&d,[&]{
+            if(!ready||!create->isEnabled())return;
+            QString created;RemoteDialog form(&d,"新建文件夹");remoteCard(form,"mkdir");
+            auto *cancel=control("取消");remoteHeader(form,cancel);
+            auto *edit=new QLineEdit;edit->setObjectName("remoteFolderName");edit->setAccessibleName("文件夹名称");
+            edit->setMaxLength(255);edit->setMinimumHeight(compact?62:80);edit->setPlaceholderText("文件夹名称");
+            form.body->addWidget(edit);auto *msg=remoteLabel();form.body->addWidget(msg);form.body->addStretch();
+            auto *actions=new QHBoxLayout;form.pinActions(actions);
+            auto *commit=remoteButton(actions,"创建","remoteCreateFolder",true);
+            auto *keyboard=dockKeyboard(&form,static_cast<QVBoxLayout*>(form.layout()),nullptr,{edit});
+            commit->setEnabled(false);
+            connect(edit,&QLineEdit::textChanged,&form,[&](const QString &value){
+                bool valid=!value.trimmed().isEmpty()&&value!="."&&value!=".."&&value.toUtf8().size()<=255;
+                for(QChar c:value)if(c=='/'||c=='\\'||c.unicode()<32||c.unicode()==127)valid=false;
+                if(server["protocol"]=="smb"){
+                    if(value.endsWith(' ')||value.endsWith('.'))valid=false;
+                    for(QChar c:value)if(QStringLiteral(":*?\"<>|").contains(c))valid=false;
+                }
+                commit->setEnabled(valid);msg->setText(valid||value.isEmpty()?QString():QStringLiteral("请输入有效的文件夹名称"));
+            });
+            connect(cancel,&QPushButton::clicked,&form,&QDialog::reject);
+            connect(commit,&QPushButton::clicked,&form,[&]{
+                const QString name=edit->text();
+                const QString expected=current.isEmpty()?name:current+"/"+name;
+                keyboard->dismiss();commit->setEnabled(false);cancel->setEnabled(false);edit->setEnabled(false);msg->setText("正在创建…");
+                request(&form,"remote-mkdir",{{"server",server["id"]},{"folder",current},{"name",name}},[&,expected](QJsonObject r){
+                    if(!r.contains("error")&&r["folder"].toString()==expected){created=expected;form.accept();return;}
+                    edit->setEnabled(true);cancel->setEnabled(true);commit->setEnabled(true);
+                    msg->setText(r["error"].toString("文件夹响应无效，请刷新目录确认。"));
+                });
+            });
+            QTimer::singleShot(0,&form,[=]{keyboard->openFor(edit);});
+            if(form.exec()==QDialog::Accepted&&!created.isEmpty())browse(created);
+        });
         connect(ok,&QPushButton::clicked,&d,&QDialog::accept);
         browse("");if(d.exec()!=QDialog::Accepted)return false;
         data["server"]=server["id"];data["folder"]=current;
@@ -465,7 +543,7 @@ public:
             auto *back=control("返回");remoteHeader(d,back,"已保存的连接");
             auto *test=remoteButton(bar,"测试","remoteTest"),
                  *del=remoteButton(bar,"移除","remoteRemove"),*edit=remoteButton(bar,"编辑","remoteEdit"),
-                 *add=remoteButton(bar,manage?"加入远程存储":"存储设置","remoteManage",manage);
+                 *add=remoteButton(bar,manage?"添加远程存储":"存储设置","remoteManage",manage);
             auto *browseButton=remoteButton(bar,"打开文件夹","remoteBrowse",true);
             browseButton->setVisible(!manage);browseButton->setEnabled(false);
             if(!manage){del->hide();edit->hide();}
@@ -484,7 +562,7 @@ public:
             auto updateBrowse=[&]{
                 const auto *item=list->currentItem();
                 const auto state=item?item->data(Qt::UserRole+2).toString():QString();
-                browseButton->setEnabled(!manage&&item&&(state=="available"||
+                browseButton->setEnabled(!manage&&item&&(state=="available"||state=="browseable"||
                     (state=="pending"&&!item->data(Qt::UserRole+3).toBool())));
             };
             connect(list,&QListWidget::currentRowChanged,&d,[&](int current){
@@ -531,12 +609,13 @@ public:
             QHash<int,quint64> awaiting;
             auto profileId=[&](int row){return profiles.at(row).toObject()["id"].toString();};
             auto showProbe=[&](int row,const RemoteProbe &probe,bool cached=false){
+                const bool browseable=probe.state=="browseable";
                 const auto green=probe.state=="available",yellow=probe.state=="degraded";
                 list->item(row)->setData(Qt::UserRole+3,false);
                 list->item(row)->setData(Qt::UserRole+2,probe.state);
-                mark(row,(cached?QString("上次："):QString())+(green?"可用":yellow?"读写异常":"不可用"),
-                    green?"起始目录读写通过。":probe.reason+"（点选重试）",
-                    green?QColor("#27a567"):yellow?QColor("#cc8b12"):QColor("#e05050"));
+                mark(row,(cached?QString("上次："):QString())+(browseable?"可浏览":green?"可用":yellow?"读写异常":"不可用"),
+                    browseable?probe.reason:green?"起始目录读写通过。":probe.reason+"（点选重试）",
+                    (green||browseable)?QColor("#27a567"):yellow?QColor("#cc8b12"):QColor("#e05050"));
             };
             auto check=[&](int i,bool first){
                 if(!profiles.at(i).toObject()["supported"].toBool(true)||awaiting.contains(i))return;
@@ -563,7 +642,7 @@ public:
                     awaiting[row]=version;remoteInFlight.insert(key);
                     request(this,"remote-probe",{{"server",key}},[this,key,version](QJsonObject r){
                         const auto status=r["status"].toString();
-                        const QString state=status=="green"?"available":status=="yellow"?"degraded":"unavailable";
+                        const QString state=r["browse_only"].toBool()?"browseable":status=="green"?"available":status=="yellow"?"degraded":"unavailable";
                         const auto reason=r["message"].toString(r["error"].toString("未收到有效的读写检测结果，临时探测文件的清理状态未知"));
                         if(!remoteInvalidated.remove(key))remoteProbes[key]={state,reason,version};
                         remoteInFlight.remove(key);
@@ -583,7 +662,7 @@ public:
                 profiles=r["servers"].toArray();protocols=r["protocols"].toArray();
                 if(!protocols.isEmpty())remoteProtocolMetadata=protocols;
                 add->setEnabled(true);
-                status->setText(profiles.isEmpty()?(manage?"尚未加入远程存储。":"尚未加入远程存储，请前往设置添加。"):
+                status->setText(profiles.isEmpty()?(manage?"尚未添加远程存储。":"尚未添加远程存储，请前往设置添加。"):
                     (manage?"选择一项即可编辑或移除。":"点选远程存储以浏览文件夹。"));
                 for(int i=0;i<profiles.size();i++){
                     auto o=profiles.at(i).toObject();auto *item=new QListWidgetItem(list);

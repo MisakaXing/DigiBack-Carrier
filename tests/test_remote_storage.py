@@ -140,6 +140,13 @@ class Web(BaseHTTPRequestHandler):
         for href,coll in (("/incoming/",True),("/incoming/album%20A/",True),("https://foreign.invalid/incoming/foreign/",True),("/etc/",True),("/incoming/p.jpg",False)):
             items.append(f'<response><href>{href}</href><propstat><prop><resourcetype>{"<collection/>" if coll else ""}</resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat></response>')
         self.answer(207,('<multistatus xmlns="DAV:">'+''.join(items)+'</multistatus>').encode())
+    def do_MKCOL(self):
+        if self.headers.get("Authorization")!="Basic YTpi":
+            return self.answer(401)
+        if self.path in self.server.files:
+            return self.answer(405)
+        self.server.files[self.path]=None
+        self.answer(201)
     def do_PUT(self):
         data=self.rfile.read(int(self.headers["Content-Length"]))
         if self.headers.get("Authorization")!="Basic YTpi":
@@ -182,6 +189,16 @@ class DavLoopback(unittest.TestCase):
         self.addCleanup(self.server.server_close);self.addCleanup(self.server.shutdown)
         self.trust=patch.dict(os.environ,{"SSL_CERT_FILE":str(cert)})
         self.row={**self.sample,"user":"a","password":"b","port":self.server.server_port,"directory":"/incoming"}
+    def test_mkdir(self):
+        sid=self.save({"name":"NAS","host":"localhost","protocol":"webdav","port":self.server.server_port,
+                       "user":"a","password":"b","directory":"/incoming"})
+        data={"server":sid,"folder":"album A","name":"Shoot 1"}
+        with self.trust:
+            self.assertEqual(rs.mkdir(self.p,data),{"folder":"album A/Shoot 1"})
+            self.assertIn("/incoming/album%20A/Shoot%201",self.server.files)
+            with self.assertRaises(ValueError):
+                rs.mkdir(self.p,data)
+
     def test_live(self):
         sid=self.save(self.row)
         with self.assertRaisesRegex(ValueError,"证书"):

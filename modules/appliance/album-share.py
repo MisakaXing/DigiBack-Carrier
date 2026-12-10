@@ -718,7 +718,7 @@ def main():
         data = json.loads(raw or "{}")
         if action == "control-qr":
             return respond({"qr":qr_matrix(f"http://{network.SHARE_HOSTNAME}/")})
-        if action in ("remote-list","remote-save","remote-delete","remote-browse","remote-send","remote-probe"):
+        if action in ("remote-list","remote-save","remote-delete","remote-browse","remote-mkdir","remote-send","remote-probe"):
             import remote_storage as remote
             profiles=remote.Profiles(FTP_PROFILES,network.write_profile)
             if action=="remote-list":
@@ -729,6 +729,8 @@ def main():
                 return respond(profiles.change(data,delete=True))
             if action=="remote-probe":
                 return respond(remote.probe(profiles,data))
+            if action=="remote-mkdir":
+                return respond(remote.mkdir(profiles,data))
             if action=="remote-browse":
                 return respond(remote.browse(profiles,data))
         if action == "ftp-list":
@@ -753,7 +755,7 @@ def main():
                     for path,name in transfer_entries(paths):
                         identity,length,preview=paths[path]
                         yield name,length,(lambda p=path,i=identity,v=preview: raw_preview(p,i) if v else open_selected(p,i))
-                return respond(remote.send(profiles,data,entries()))
+                return respond(remote.send(profiles,data,entries(),emit=respond))
             if action == "ftp-send":
                 return respond(send_ftp(data, paths))
             smart_share(paths)

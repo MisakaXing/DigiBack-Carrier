@@ -134,6 +134,10 @@ class LiveFtp(unittest.TestCase):
         self.assertEqual(self.server.dirs,{"/","/album"})
         self.assertEqual(self.server.files,{"/album/test.jpg":b"old"})
         self.assertEqual(rs.browse(self.p,{"server":sid})["folders"],[{"name":"album","path":"album"}])
+        self.assertEqual(rs.mkdir(self.p,{"folder":"album","server":sid,"name":"Session 1"}),{"folder":"album/Session 1"})
+        self.assertIn("/album/Session 1",self.server.dirs)
+        with self.assertRaises(ValueError):
+            rs.mkdir(self.p,{"folder":"album","server":sid,"name":"../bad"})
         res=rs.send(self.p,{"folder":"album","server":sid},[("test.jpg",3,lambda:io.BytesIO(b"new"))])
         self.assertTrue(res.get("files")==1,res)
         self.assertRegex(res["folder"],r"^album/DigiBack-[0-9a-f]{32}$")

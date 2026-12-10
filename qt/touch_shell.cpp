@@ -3002,7 +3002,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
             section("供电状态",{row("充电状态",settingsBattery),row("电池组电压",settingsVoltage),row("握手协议",settingsProtocol)})});
         addModule("无线","radio","#007aff",advanced->wirelessSections());
         auto volumes=advanced->storageSections();
-        volumes.prepend(section("远程存储",{action("加入远程存储",[this]{albumSharing->remoteStorage();})}));
+        volumes.prepend(section("远程存储",{action("管理远程存储",[this]{albumSharing->remoteStorage();})}));
         addModule("存储","storage","#4c70a3",volumes);
         addModule("声音","sound","#a65976",{
             section("设备提示音",{row("开启声音",new Switch(soundMaster)),

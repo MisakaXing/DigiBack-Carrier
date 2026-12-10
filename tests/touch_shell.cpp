@@ -3102,7 +3102,7 @@ for(auto *button:settings->findChildren<QPushButton*>())
 check(fixtureContents("settings-input").startsWith("wifi-connect {")&&fixtureContents("settings-input").contains("Fixture Wi-Fi"),"wifi selection passes configuration to the service");
  check(root->grab().save(snapshotPath("phaseone-settings-wireless-1920.png")),"wireless settings screenshot");
 settingButton("存储")->click();
-check(settingButton("加入远程存储")!=nullptr,"remote storage has one Settings entry, under Storage");
+check(settingButton("管理远程存储")!=nullptr,"remote storage has one Settings entry, under Storage");
 
 for(auto *button:settings->findChildren<QPushButton*>())
     check(!button->text().contains("存储位置与 USB 访问"),
