@@ -507,7 +507,7 @@ class OperationDialog final : public CardDialog {
 public:
     OperationDialog(QWidget *parent,const QString &title,const QString &description,const QString &action,
                     std::function<void(OperationDialog*)> submitted,bool destructive=true,bool holdToConfirm=false,
-                    int width=760):CardDialog(parent,title,width){
+                    int width=760,bool pinButtons=false):CardDialog(parent,title,width){
         mark=new StatusMark(this,81);
         mark->setObjectName("operationMark");
         body->addWidget(mark,0,Qt::AlignHCenter);
@@ -544,7 +544,8 @@ public:
             auto policy=b->sizePolicy();policy.setRetainSizeWhenHidden(true);b->setSizePolicy(policy);
             buttons->addWidget(b,1);
         }
-        body->addLayout(buttons);
+        if(pinButtons)pinActions(buttons);
+        else body->addLayout(buttons);
         connect(cancel,&QPushButton::clicked,this,[this]{
             if(busy&&stopTransfer){cancel->setEnabled(false);stopTransfer();}
             else reject();

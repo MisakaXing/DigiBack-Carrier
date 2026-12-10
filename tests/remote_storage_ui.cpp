@@ -82,6 +82,7 @@ else:
 print(json.dumps(result))
 )PY");
     helper.close();
+    const bool cancelRun=qEnvironmentVariableIsSet("PHASEONE_TEST_REMOTE_CANCEL");
     const bool fail=qEnvironmentVariableIsSet("PHASEONE_TEST_REMOTE_FAILURE");
     if(fail){QFile marker(scratch.filePath("fail"));require(marker.open(QIODevice::WriteOnly),"failure fixture");}
     qputenv("PHASEONE_SHARE_HELPER",helper.fileName().toUtf8());
@@ -385,15 +386,30 @@ print(json.dumps(result))
     sharing.choose(QJsonArray{QJsonObject{{"jpeg","/fixture/preview.jpg"},{"raw","/fixture/source.IIQ"}}},"internal",{});
     QFile sent(scratch.filePath("sent"));
     auto completed=[&]{return button(QApplication::activeModalWidget(),"完成")!=nullptr;};
-    bool sawPrepare=false,sawHalf=false;
+    bool sawPrepare=false,sawHalf=false,didCancel=false;
     while((sharing.busy()||step<8||!sent.exists()||!completed())&&watchdog.isActive()){
         if(auto *dialog=QApplication::activeModalWidget()){
             const auto *m=dialog->findChild<QWidget*>("operationMark");
+            if(m&&(m->property("operationState").toInt()==TouchSettings::StatusMark::Loading||
+                   m->property("operationState").toInt()==TouchSettings::StatusMark::Transfer)&&!didCancel){
+                auto *cancel=button(dialog,"取消发送");
+                require(cancel&&cancel->isEnabled(),"cancel is immediately available");
+                auto bounds=QRect(cancel->mapTo(dialog,QPoint()),cancel->size());
+                require(dialog->rect().contains(bounds)&&cancel->visibleRegion().contains(cancel->rect()),
+                        "cancel is fully within visible dialog without scrolling");
+                require(cancel->parentWidget()->parentWidget()==dialog,
+                        "cancel is a pinned footer action");
+            }
             for(const auto *label:dialog->findChildren<QLabel*>()){
                 const auto text=label->text();
                 sawPrepare|=m&&m->property("operationState")==int(TouchSettings::StatusMark::Loading)&&text=="准备发送中";
                 sawHalf|=m&&m->property("operationState")==int(TouchSettings::StatusMark::Transfer)&&text.contains("50%")&&text.contains("512 B / 1.0 KiB")&&text.contains("512 B/s");
             }
+        }
+        if(cancelRun&&sawHalf&&!didCancel){
+            auto *cancel=button(QApplication::activeModalWidget(),"取消发送");
+            require(cancel,"cancel is present halfway through send");
+            tap(cancel,cancel->rect().center());didCancel=true;
         }
         QEventLoop loop;
         QTimer::singleShot(25,&loop,&QEventLoop::quit);
@@ -408,9 +424,14 @@ print(json.dumps(result))
     require(result.value("raw").toBool()&&result.value("selected").toArray().size()==1,"original file selection and RAW retained");
     auto *outcome=QApplication::activeModalWidget();
     auto *mark=outcome?outcome->findChild<QWidget*>("operationMark"):nullptr;
-    require(mark&&mark->property("operationState").toInt()==(fail?TouchSettings::StatusMark::Failure:TouchSettings::StatusMark::Success),
+    require(mark&&mark->property("operationState").toInt()==((fail||cancelRun)?TouchSettings::StatusMark::Failure:TouchSettings::StatusMark::Success),
             "partial failure returned with exit code zero must not display success");
-    if(fail){
+    if(cancelRun){
+        auto *details=button(outcome,"查看详情");
+        require(didCancel&&details,"cancellation produces a non-success outcome");
+        details->click();
+        require(outcome->findChild<QTextEdit*>("errorDetails")->toPlainText().contains("已取消发送"),"cancellation receipt");
+    }else if(fail){
         auto *details=button(outcome,"查看详情");
         require(details!=nullptr,"failure details available");
         details->click();

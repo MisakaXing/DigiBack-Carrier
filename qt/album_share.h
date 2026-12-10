@@ -245,7 +245,7 @@ private:
                 process.start("python3",{tool(),op});
                 process.write(QJsonDocument(data).toJson(QJsonDocument::Compact));
                 process.closeWriteChannel();
-            },deleting,deleting);
+            },deleting,deleting,760,op=="remote-send");
         operation->setProperty("albumDialog",true);
         operation->open();
     }

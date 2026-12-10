@@ -27,11 +27,37 @@ print(json.dumps(out))
             if(phase==0&&page=="folders"){
                 auto *list=d->findChild<QListWidget*>("remoteFolders");if(!list||list->count()<20)return;
                 check(!button("remoteChooseFolder")->isEnabled()&&!button("remoteNewFolder")->isEnabled(),"server root not selectable or writable");
-                auto *v=list->verticalScrollBar();v->setValue(v->maximum());v->setValue(0);
-                // Even if a late synthetic itemClicked is delivered by the platform, no navigation occurs.
-                emit list->itemClicked(list->item(1));check(!button("remoteChooseFolder")->isEnabled(),"scroll release must not change directory");
-                emit list->itemClicked(list->item(0));check(button("remoteOpenFolder")->isEnabled(),"folder selection");
-                ++phase;button("remoteOpenFolder")->click();
+                const auto first=list->visualItemRect(list->item(0)).center();
+                const auto second=list->visualItemRect(list->item(1)).center();
+                auto mouse=[&](QEvent::Type type,QPoint pos){
+                    const bool moving=type==QEvent::MouseMove;
+                    QMouseEvent e(type,pos,moving?Qt::NoButton:Qt::LeftButton,
+                        type==QEvent::MouseButtonRelease?Qt::NoButton:Qt::LeftButton,Qt::NoModifier);
+                    QApplication::sendEvent(list->viewport(),&e);
+                };
+                auto tap=[&](QPoint p){mouse(QEvent::MouseButtonPress,p);mouse(QEvent::MouseButtonRelease,p);};
+                mouse(QEvent::MouseButtonPress,first);mouse(QEvent::MouseMove,first+QPoint(60,0));
+                mouse(QEvent::MouseButtonRelease,first);
+                check(!button("remoteOpenFolder")->isEnabled()&&list->selectedItems().isEmpty(),"swipe returning to original row does not select");
+#if QT_VERSION >= QT_VERSION_CHECK(6,0,0)
+                auto finger=[&](QEvent::Type type,QEventPoint::State state,QPoint pos){
+                    QTouchEvent e(type,nullptr,Qt::NoModifier,{QEventPoint(0,state,pos,list->viewport()->mapToGlobal(pos))});
+                    QApplication::sendEvent(list->viewport(),&e);
+                };
+                finger(QEvent::TouchBegin,QEventPoint::Pressed,first);
+                finger(QEvent::TouchUpdate,QEventPoint::Updated,first+QPoint(60,0));
+                finger(QEvent::TouchEnd,QEventPoint::Released,first);
+                check(!button("remoteOpenFolder")->isEnabled()&&list->selectedItems().isEmpty(),"Qt touch swipe does not select");
+                finger(QEvent::TouchBegin,QEventPoint::Pressed,first);
+                finger(QEvent::TouchEnd,QEventPoint::Released,first);
+#else
+                tap(first);
+#endif
+                check(button("remoteOpenFolder")->isEnabled()&&list->currentRow()==0,"single tap selects without opening");
+                tap(second);
+                check(!button("remoteNewFolder")->isEnabled()&&list->currentRow()==1,"rapid tap on another row cannot open");
+                tap(first);++phase;
+                mouse(QEvent::MouseButtonDblClick,first);mouse(QEvent::MouseButtonRelease,first);
             }else if(phase==1&&page=="folders"&&button("remoteNewFolder")->isEnabled()){
                 ++phase;auto *b=button("remoteNewFolder");QTimer::singleShot(0,b,[b]{b->click();});
             }else if(phase==2&&page=="mkdir"){

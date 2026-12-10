@@ -167,15 +167,16 @@ private:
         if(primary)b->setProperty("dialogPrimary",true);
         bar->addWidget(b,1);return b;
     }
-    static SettingsList *remoteList(QDialog &d){
-        auto *list=new SettingsList(&d);
+    template<class List=SettingsList>
+    static List *remoteList(QDialog &d){
+        auto *list=new List(&d);
         list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         list->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         list->setTextElideMode(Qt::ElideMiddle);list->setIconSize(QSize(30,30));
         list->setMinimumHeight(126);list->setSpacing(d.parentWidget()->height()<850?6:9);
         list->setAccessibleName("列表");list->setWordWrap(false);
-        QScroller::grabGesture(list->viewport(),QScroller::TouchGesture);
+        if constexpr(std::is_same<List,SettingsList>::value)QScroller::grabGesture(list->viewport(),QScroller::TouchGesture);
         return list;
     }
     static QIcon remoteLamp(const QColor &color){
@@ -419,6 +420,91 @@ private:
     protected:
         void resizeEvent(QResizeEvent *event)override{QLabel::resizeEvent(event);refreshText();}
     };
+    class RemoteFolderList final : public SettingsList {
+        QElapsedTimer clock;
+        QPersistentModelIndex down,last;
+        QPointF start,lastPos;
+        qint64 lastAt=0;
+        bool tracking=false,moved=false,touch=false;
+        int finger=-1;
+        void clearTap(){last=QPersistentModelIndex();}
+        void begin(QPointF pos,bool kinetic){
+            auto *scroll=QScroller::scroller(viewport());
+            const bool stopping=scroll->state()==QScroller::Scrolling;
+            if(!kinetic&&stopping)scroll->stop();
+            tracking=true;moved=stopping;start=pos;down=indexAt(pos.toPoint());
+            if(stopping)clearTap();
+            if(kinetic)scroll->handleInput(QScroller::InputPress,pos,clock.elapsed());
+        }
+        void movePoint(QPointF pos,bool kinetic){
+            if(!tracking)return;
+            if((pos-start).manhattanLength()>12){moved=true;clearTap();}
+            if(kinetic)QScroller::scroller(viewport())->handleInput(QScroller::InputMove,pos,clock.elapsed());
+        }
+        void end(QPointF pos,bool kinetic){
+            if(!tracking)return;
+            if((pos-start).manhattanLength()>12)moved=true;
+            if(kinetic){
+                auto *scroll=QScroller::scroller(viewport());
+                moved=moved||scroll->state()==QScroller::Dragging||scroll->state()==QScroller::Scrolling;
+                scroll->handleInput(QScroller::InputRelease,pos,clock.elapsed());
+            }
+            tracking=false;
+            const auto index=indexAt(pos.toPoint());
+            if(moved||!index.isValid()||index!=down){clearTap();return;}
+            auto *row=item(index.row());
+            if(!row||!(row->flags()&Qt::ItemIsEnabled)){clearTap();return;}
+            const qint64 at=clock.elapsed();
+            if(last==index&&at-lastAt<=QApplication::doubleClickInterval()&&(pos-lastPos).manhattanLength()<=24){
+                clearTap();emit itemActivated(row);
+            }else{
+                last=index;lastAt=at;lastPos=pos;
+                setCurrentItem(row);setFocus(Qt::OtherFocusReason);emit itemClicked(row);
+            }
+        }
+    public:
+        explicit RemoteFolderList(QWidget *parent):SettingsList(parent){
+            clock.start();viewport()->setAttribute(Qt::WA_AcceptTouchEvents);
+        }
+    protected:
+        bool viewportEvent(QEvent *event)override{
+            switch(event->type()){
+            case QEvent::TouchBegin:case QEvent::TouchUpdate:case QEvent::TouchEnd:{
+                auto *e=static_cast<QTouchEvent*>(event);
+#if QT_VERSION >= QT_VERSION_CHECK(6,0,0)
+                const auto points=e->points();
+                const auto pointPos=[this](const QEventPoint &point){return QPointF(viewport()->mapFromGlobal(point.globalPosition().toPoint()));};
+#else
+                const auto points=e->touchPoints();
+                const auto pointPos=[this](const QTouchEvent::TouchPoint &point){return QPointF(viewport()->mapFromGlobal(point.screenPos().toPoint()));};
+#endif
+                if(event->type()==QEvent::TouchBegin){
+                    finishGpuScroll();touch=true;
+                    if(points.size()==1){finger=points.first().id();begin(pointPos(points.first()),true);}
+                    else finger=-1;
+                }else{
+                    if(points.size()!=1){QScroller::scroller(viewport())->stop();tracking=false;clearTap();}
+                    else if(points.first().id()==finger){
+                        if(event->type()==QEvent::TouchEnd)end(pointPos(points.first()),true);
+                        else movePoint(pointPos(points.first()),true);
+                    }
+                    if(event->type()==QEvent::TouchEnd){touch=false;tracking=false;finger=-1;}
+                }
+                event->accept();return true;}
+            case QEvent::TouchCancel:
+                QScroller::scroller(viewport())->stop();touch=false;tracking=false;clearTap();return true;
+            default:return SettingsList::viewportEvent(event);
+            }
+        }
+        void mousePressEvent(QMouseEvent *e)override{
+            if(e->button()!=Qt::LeftButton||touch){e->ignore();return;}
+            begin(e->pos(),true);e->accept();
+        }
+        void mouseMoveEvent(QMouseEvent *e)override{if(!touch)movePoint(e->pos(),true);e->accept();}
+        void mouseReleaseEvent(QMouseEvent *e)override{if(!touch&&e->button()==Qt::LeftButton)end(e->pos(),true);e->accept();}
+        void mouseDoubleClickEvent(QMouseEvent *e)override{mousePressEvent(e);}
+        void wheelEvent(QWheelEvent *e)override{clearTap();SettingsList::wheelEvent(e);}
+    };
 #ifdef PHASEONE_REMOTE_FOLDER_FIXTURE
     friend struct RemoteFolderUiFixture;
 #endif
@@ -434,7 +520,7 @@ private:
         auto *root=control(server["name"].toString());root->setObjectName("remoteRoot");side->addWidget(root);
         auto *up=control("上一级");up->setObjectName("remoteUp");side->addWidget(up);side->addStretch();
         columns->addWidget(places,1);
-        auto *list=remoteList(d);list->setObjectName("remoteFolders");list->setAccessibleName("文件夹列表");
+        auto *list=remoteList<RemoteFolderList>(d);list->setObjectName("remoteFolders");list->setAccessibleName("文件夹列表");
         columns->addWidget(list,4);
         auto *status=remoteLabel();d.body->addWidget(status);
         auto *bar=new QHBoxLayout;d.pinActions(bar);
@@ -450,11 +536,7 @@ private:
             if(!base.endsWith('/'))base+='/';return relative.isEmpty()?base:base+relative;};
         bool ready=false;
         QString chosen;
-        const auto clearChoice=[&]{chosen.clear();open->setEnabled(false);list->clearSelection();};
-        QObject gestureScope;
-        connect(QScroller::scroller(list->viewport()),&QScroller::stateChanged,&gestureScope,[&](QScroller::State state){
-            if(state==QScroller::Dragging||state==QScroller::Scrolling)clearChoice();
-        });
+        const auto clearChoice=[&]{chosen.clear();open->setEnabled(false);list->setCurrentRow(-1);list->clearSelection();};
         std::function<void(QString)> browse=[&](QString relative){
             attempt=relative;int token=++generation;
             if(activeBrowse&&activeBrowse->state()!=QProcess::NotRunning)activeBrowse->kill();
@@ -472,7 +554,7 @@ private:
                     entry->setData(Qt::UserRole,o["path"].toString());entry->setSizeHint(QSize(0,compact?70:90));}
                 ready=true;
                 const bool writableLocation=!r["namespace_root"].toBool();
-                status->setText(!writableLocation?"请选择共享并点「打开」。":list->count()?"点选文件夹后点「打开」，或存到当前位置。":"此目录没有子文件夹，可以存到这里。");
+                status->setText(!writableLocation?"请选择共享并点「打开」。":list->count()?"轻点选择，双击打开；也可存到当前位置。":"此目录没有子文件夹，可以存到这里。");
                 ok->setEnabled(writableLocation);create->setEnabled(writableLocation);
             });
         };
@@ -485,6 +567,15 @@ private:
             if(!ready||list->verticalScrollBar()->isSliderDown()||
                QScroller::scroller(list->viewport())->state()==QScroller::Scrolling)return;
             chosen=item->data(Qt::UserRole).toString();open->setEnabled(!chosen.isEmpty());
+        });
+        connect(list,&QListWidget::currentItemChanged,&d,[&](QListWidgetItem *item){
+            if(!ready)return;
+            chosen=item?item->data(Qt::UserRole).toString():QString();
+            open->setEnabled(!chosen.isEmpty());
+        });
+        connect(list,&QListWidget::itemActivated,&d,[&](QListWidgetItem *item){
+            if(!ready||!item)return;
+            const auto next=item->data(Qt::UserRole).toString();if(!next.isEmpty())browse(next);
         });
         connect(open,&QPushButton::clicked,&d,[&]{if(!chosen.isEmpty())browse(QString(chosen));});
         connect(create,&QPushButton::clicked,&d,[&]{
