@@ -40,7 +40,7 @@ private:
             if(size()!=shell)setFixedSize(shell);
             const QPoint origin=parentWidget()->mapToGlobal(QPoint(8,12))+sheetOffset();
             if(pos()!=origin)move(origin);
-            const int pw=qMin(1100,area.width()*7/10), px=(width()-pw)/2;
+            const int pw=qMin(1640,area.width()*17/20), px=(width()-pw)/2;
             const int closedHeight=qMin(780,area.height()-100)-24;
             const int closedTop=(height()-closedHeight)/2;
             const int keyHeight=qBound(1,dock->sizeHint().height(),qMax(1,height()-220));
@@ -130,6 +130,7 @@ private:
         const bool compact=d.parentWidget()->height()<850;
         d.setStyleSheet(d.styleSheet()+QStringLiteral(
             "QDialog[remotePage]{background:%1;border:1px solid %2;border-radius:32px;}"
+            "QDialog[remotePage=servers],QDialog[remotePage=manage]{border:0;}"
             "QDialog[remotePage] QWidget#dialogCard{background:transparent;border:0;}"
             "QDialog[remotePage] QLabel#remoteCaption{color:%10;font-size:27px;}"
             "QDialog[remotePage] QLabel{color:%3;font-size:%4px;}"
@@ -143,7 +144,8 @@ private:
             "QDialog[remotePage] QFrame#remoteRow{background:%8;border:1px solid %2;border-radius:24px;}"
             "QDialog[remotePage] QFrame#remoteRow[chosen=true]{background:%6;border:2px solid %7;}"
             "QDialog[remotePage] QListWidget::item{padding:8px 14px;}"
-            "QDialog[remotePage] QListWidget#remoteServers::item:selected{background:transparent;border:0;}"
+            "QDialog[remotePage] QListWidget#remoteServers{outline:0;}"
+            "QDialog[remotePage] QListWidget#remoteServers::item,QDialog[remotePage] QListWidget#remoteServers::item:hover,QDialog[remotePage] QListWidget#remoteServers::item:focus, QDialog[remotePage] QListWidget#remoteServers::item:selected{background:transparent;border:0;}"
             "QDialog[remotePage] QPushButton{background:%8;color:%3;border:1px solid %2;border-radius:18px;font-size:%4px;}"
             "QDialog[remotePage] QPushButton:disabled{color:%10;}"
             "QDialog[remotePage] QLineEdit{background:%1;color:%3;border:1px solid %2;border-radius:16px;padding:0 12px;font-size:%4px;}"
@@ -229,25 +231,71 @@ private:
             edit->setStyleSheet(QStringLiteral("QLineEdit{min-height:%1px;}").arg(fieldHeight-2));
             grid->addWidget(box,y,x,1,span);inputs<<edit;fieldLabels.append(qMakePair(static_cast<QPushButton*>(label),edit));return edit;
         };
-        auto *name=field("名称","name",basic,0,0),*host=field("主机地址","host",basic,1,0);
+        auto *name=field("名称 *","name",basic,0,0),*host=field("主机地址 *","host",basic,1,0);
         const auto existingName=profile["name"].toString();
         const auto nameRx=QRegularExpression(QStringLiteral("[\\x20-\\x7e]{0,80}")+
             (existingName.isEmpty()?QString():QString("|")+QRegularExpression::escape(existingName)));
         name->setValidator(new QRegularExpressionValidator(nameRx,name));
         name->setAttribute(Qt::WA_InputMethodEnabled,false);
         name->setPlaceholderText("英文、数字、半角符号");
-        auto *port=field("端口","port",basic,1,1);
+        auto *port=field("端口（选填）","port",basic,1,1);
         auto *directory=field("挂载目录","directory",basic,2,0,2);
-        auto *user=field("用户名","user",basic,3,0),*pass=field("密码","password",basic,3,1);
-        auto *share=field("共享名","share",basic,4,0,2);
+        auto *user=field("用户名（选填）","user",basic,3,0),*pass=field("密码（选填）","password",basic,3,1);
+        auto *directoryLabel=directory->parentWidget()->findChild<QPushButton*>("remoteFieldLabel_directory");
+        auto splitSmb=[](const QString &value,QString *share,QString *subdir){
+            QString path=value;
+            if(path.startsWith('/'))path.remove(0,1);
+            if(path.endsWith('/'))path.chop(1);
+            auto parts=path.split('/');
+            if(parts.isEmpty() || parts.first().trimmed().isEmpty())return false;
+            const QString invalid=QStringLiteral(":*?\"<>|");
+            for(const QChar c:parts.first())if(invalid.contains(c))return false;
+            for(const QString &part:parts){
+                if(part.isEmpty()||part.size()>255||part=="."||part==".."||part.contains(QChar(92)))return false;
+                for(QChar c:part)if(c.unicode()<32||c.unicode()==127)return false;
+            }
+            if(share)*share=parts.first();
+            parts.removeFirst();
+            if(parts.join('/').size()>2047)return false;
+            if(subdir)*subdir="/"+parts.join('/');
+            return true;
+        };
+        QString smbDraft,otherDraft=profile["directory"].toString("/");
+        if(protocol=="smb"&&!profile["share"].toString().isEmpty()){
+            smbDraft="/"+profile["share"].toString();
+            if(otherDraft!="/"&&!otherDraft.isEmpty())smbDraft+=(otherDraft.startsWith('/')?"":"/")+otherDraft;
+            otherDraft="/";
+        }
         port->setValidator(new QIntValidator(1,65535,port));
         port->setText(QString::number(profile["port"].toInt(protocolPort(protocol))));
-        if(directory->text().isEmpty())directory->setText("/");
+        directory->setText(protocol=="smb"?smbDraft:otherDraft);
         pass->setEchoMode(QLineEdit::Password);
         if(!profile.isEmpty())pass->setPlaceholderText("留空保留原密码");
-        auto *pin=field("主机指纹","host_key",basic,4,0,2);pin->setPlaceholderText("SHA256:… 或使用已信任的主机");
+        auto *pin=field("主机指纹（选填）","host_key",basic,4,0,2);pin->setPlaceholderText("SHA256:…");
         auto *state=remoteLabel();form->addWidget(state);
         port->setProperty("touchKeyboardMode","numeric");
+        // Two landscape bands keep the main display clear even with the keyboard open.
+        // Smaller screens retain focus-aware scrolling instead of shrinking tap targets.
+        const bool wide=owner->width()>=1500;
+        const int columns=wide?4:3;
+        for(int c=0;c<columns;++c)basic->setColumnStretch(c,1);
+        auto place=[&](QWidget *w,int cell,int span=1){
+            basic->removeWidget(w);
+            basic->addWidget(w,cell/columns,cell%columns,1,span);
+        };
+        auto *protocolBox=new QWidget;
+        auto *protocolStack=new QVBoxLayout(protocolBox);protocolStack->setContentsMargins(0,0,0,0);protocolStack->setSpacing(0);
+        auto *protocolLabel=new TouchAction("协议 *",protocolBox);
+        protocolLabel->setFocusPolicy(Qt::NoFocus);protocolLabel->setAutoDefault(false);
+        protocolLabel->setMinimumHeight(owner->height()<850?32:38);
+        protocolLabel->setStyleSheet("QPushButton{border:none;background:transparent;text-align:left;padding:0 8px;}");
+        protocolStack->addWidget(protocolLabel);protocolStack->addWidget(protocolButton);
+        TouchSettings::sizeAction(protocolButton,owner->height()<850?72:96);
+        connect(protocolLabel,&QPushButton::clicked,protocolButton,&QPushButton::click);
+        place(name->parentWidget(),0);place(protocolBox,1);
+        place(host->parentWidget(),2);place(port->parentWidget(),3);
+        place(directory->parentWidget(),4);place(user->parentWidget(),5);
+        place(pass->parentWidget(),6);place(pin->parentWidget(),7,wide?1:2);
         auto *bar=new QHBoxLayout;d.pinActions(bar);
         auto *keys=dockKeyboard(&d,static_cast<QVBoxLayout*>(d.layout()),scroll,inputs);
         d.configureDock(keys);
@@ -263,16 +311,21 @@ private:
         if(profile.isEmpty()&&!protocolAvailable(protocol))for(auto v:protocols){auto o=v.toObject();
             if(o["supported"].toBool()){protocol=o["id"].toString();port->setText(QString::number(protocolPort(protocol)));break;}}
         auto update=[&]{
-            protocolButton->setText(protocols.isEmpty()?"正在读取协议…":"协议   "+protocolTitle(protocol)+"   ›");
+            protocolButton->setText(protocols.isEmpty()?"正在读取协议…":protocolTitle(protocol)+"  ›");
             protocolButton->setEnabled(profile.isEmpty()&&!protocols.isEmpty());
-            share->parentWidget()->setVisible(protocol=="smb");
+            protocolLabel->setEnabled(protocolButton->isEnabled());
+            protocolButton->setAccessibleName("协议："+protocolTitle(protocol));
+            const QString title=protocol=="smb"?"挂载目录 *":"挂载目录（选填）";
+            directoryLabel->setText(title);directory->setAccessibleName(title);
+            directory->setPlaceholderText(protocol=="smb"?"/Photos/2026":"/");
+            port->setPlaceholderText(QString::number(protocolPort(protocol)));
             pin->parentWidget()->setVisible(protocol=="sftp");
             const auto typed=name->text();
             const bool ascii=std::all_of(typed.cbegin(),typed.cend(),[](QChar c){return c.unicode()>=32&&c.unicode()<=126;});
             const bool unchanged=!profile.isEmpty()&&typed==profile["name"].toString();
             save->setEnabled((unchanged||(ascii&&typed.size()<=80))&&protocolAvailable(protocol)&&!typed.trimmed().isEmpty()&&
-                !host->text().trimmed().isEmpty()&&port->hasAcceptableInput()&&
-                (protocol!="smb"||!share->text().trimmed().isEmpty()));
+                !host->text().trimmed().isEmpty()&&(port->text().isEmpty()||port->hasAcceptableInput())&&
+                (protocol!="smb"||splitSmb(directory->text(),nullptr,nullptr)));
         };
         protocolButton->setEnabled(profile.isEmpty());
         connect(protocolButton,&QPushButton::clicked,&d,[&]{
@@ -298,15 +351,21 @@ private:
             apply->setEnabled(currentValid());
             connect(choices,QOverload<int>::of(&QComboBox::currentIndexChanged),&picker,[&]{apply->setEnabled(currentValid());});
             connect(cancel,&QPushButton::clicked,&picker,&QDialog::reject);
-            QString chosen;
+            bool committed=false;
             connect(apply,&QPushButton::clicked,&picker,[&]{
-                if(currentValid()){chosen=choices->currentData().toString();picker.accept();}
+                if(committed||picker.property("sheetLeaving").toBool()||!currentValid())return;
+                const auto id=choices->currentData().toString();
+                committed=true;
+                if(protocol!=id){
+                    if(protocol=="smb")smbDraft=directory->text();else otherDraft=directory->text();
+                    protocol=id;directory->setText(id=="smb"?smbDraft:otherDraft);
+                    port->setText(QString::number(protocolPort(id)));
+                }
+                // Commit the exact choice before restoring focus to the editor.
+                update();picker.accept();
             });
             wheel->setFocus(Qt::OtherFocusReason);
-            if(picker.exec()==QDialog::Accepted&&!chosen.isEmpty()){
-                const auto id=chosen;
-                if(protocol!=id){protocol=id;port->setText(QString::number(protocolPort(id)));}
-            }
+            picker.exec();
             update();
             d.activateWindow();
             protocolButton->setFocus(Qt::OtherFocusReason);
@@ -314,11 +373,18 @@ private:
         for(auto *edit:inputs)connect(edit,&QLineEdit::textChanged,&d,update);
         connect(save,&QPushButton::clicked,&d,[&]{
             QJsonObject data{{"name",name->text()==existingName?existingName:name->text().trimmed()},{"host",host->text().trimmed()},
-                {"protocol",protocol},{"port",port->text().toInt()},{"directory",directory->text()},
+                {"protocol",protocol},{"port",port->text().isEmpty()?protocolPort(protocol):port->text().toInt()},{"directory",directory->text().isEmpty()?QStringLiteral("/"):directory->text()},
                 {"user",user->text()}};
             if(!profile.isEmpty())data["id"]=profile["id"];
-            if(!pass->text().isEmpty()||profile.isEmpty())data["password"]=pass->text();
-            if(protocol=="smb")data["share"]=share->text().trimmed();
+            // Retain the old secret only for the same authentication endpoint.
+            const bool sameIdentity=!profile.isEmpty() &&
+                profile["host"].toString().trimmed().compare(data["host"].toString(),Qt::CaseInsensitive)==0 &&
+                profile["port"].toInt(protocolPort(protocol))==data["port"].toInt() && profile["user"].toString()==user->text();
+            if(!sameIdentity||!pass->text().isEmpty())data["password"]=pass->text();
+            if(protocol=="smb"){
+                QString share,subdir;if(!splitSmb(directory->text(),&share,&subdir))return;
+                data["share"]=share;data["directory"]=subdir;
+            }
             if(protocol=="sftp")data["host_key"]=pin->text().trimmed();
             keys->dismiss();save->setEnabled(false);inside->setEnabled(false);back->setEnabled(false);
             request(&d,"remote-save",data,[&](QJsonObject r){
@@ -428,6 +494,8 @@ public:
                 updateBrowse();
             });
             connect(browseButton,&QPushButton::clicked,&d,[&]{leave("browse");});
+            // Selection is drawn only by the rounded row; normal keyboard navigation
+            // and the high-contrast selected outline remain intact.
             auto mark=[&](int i,const QString &label,const QString &detail,const QColor &color){
                 auto *item=list->item(i);auto o=profiles.at(i).toObject();
                 item->setData(Qt::AccessibleTextRole,o["name"].toString()+" · "+protocolTitle(o["protocol"].toString())+" · "+label);
@@ -436,6 +504,7 @@ public:
                 auto *row=list->itemWidget(item);
                 if(!row){
                     row=new QFrame;row->setObjectName("remoteRow");
+                    row->setProperty("chosen",list->currentRow()==i);
                     row->setAttribute(Qt::WA_TransparentForMouseEvents);
                     auto *line=new QHBoxLayout(row);line->setContentsMargins(18,7,18,7);
                     auto *copy=new QVBoxLayout;copy->setSpacing(2);line->addLayout(copy,1);

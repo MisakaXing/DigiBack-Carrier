@@ -27,7 +27,7 @@ int main(int argc,char **argv){
     require(scratch.isValid(),"temporary fixture directory");
     QFile helper(scratch.filePath("helper.py"));
     require(helper.open(QIODevice::WriteOnly),"helper fixture");
-    helper.write(R"PY(import json, sys, time
+    helper.write(R"PY(import json, sys, time, os
 from pathlib import Path
 root = Path(__file__).parent
 data = json.load(sys.stdin)
@@ -38,6 +38,8 @@ servers.append(dict(id="slow", name="慢目标", protocol="sftp", directory="/",
 servers.append(dict(id="denied", name="权限目标", protocol="webdav", directory="/", supported=True))
 protocols = [dict(id="webdav", supported=True), dict(id="sftp", supported=False), dict(id="smb", supported=True),
              dict(id="ftps", supported=True), dict(id="ftp", supported=True)]
+if os.getenv("PHASEONE_TEST_SMB_FORM") and (root/"saved").exists():
+    servers=[dict(json.loads((root/"saved").read_text()),id="nas",supported=True)]
 if cmd == "remote-list":
     result = dict(servers=servers if (root/"saved").exists() else [], protocols=protocols)
 elif cmd == "remote-save":
@@ -171,14 +173,22 @@ print(json.dumps(result))
                 auto *port=d->findChild<QLineEdit*>("port");
                 if(protocolPass==0)port->setText("8443");
                 if(protocolPass==1)require(port->text()=="8443"&&b->text().contains("WebDAV"),"cancel preserves custom port");
-                if(protocolPass==2)require(port->text()=="445"&&d->findChild<QLineEdit*>("share")->isVisible(),"SMB selection updates port and shared-folder field");
+                if(protocolPass==2)require(port->text()=="445"&&!d->findChild<QLineEdit*>("share")&&d->findChild<QPushButton*>("remoteFieldLabel_directory")->text().endsWith("*"),"SMB selection updates port and shared-folder field");
+                if(protocolPass==2&&qEnvironmentVariableIsSet("PHASEONE_TEST_SMB_FORM")){
+                    auto *dir=d->findChild<QLineEdit*>("directory");auto *save=button(d,"remoteSave");
+                    name->setText("Studio");host->setText("localhost");port->clear();dir->setText("/");
+                    require(!save->isEnabled(),"bare SMB root is not a share");
+                    dir->setText("/Photos/../escape");require(!save->isEnabled(),"parent traversal rejected");
+                    dir->setText("/Photos/2026");require(save->isEnabled(),"blank port and credentials allow saving SMB");
+                    ++step;QTimer::singleShot(0,save,[save]{save->click();});return;
+                }
                 pickerOpened=true;QTimer::singleShot(0,b,[b]{b->click();});return;
             }
-            require(d->findChild<QLineEdit*>("port")->text()=="443"&&!d->findChild<QLineEdit*>("share")->isVisible(),"restores webdav defaults after switch");
+            require(d->findChild<QLineEdit*>("port")->text()=="443"&&!d->findChild<QLineEdit*>("share"),"restores webdav defaults after switch");
             if(!askedKeyboard){
                 askedKeyboard=true;focusWindow.start();
                 auto *panel=d->findChild<QWidget*>("remoteEditorPanel");
-                require(panel&&panel->width()*10<=owner.width()*7,"closed editor leaves visible side margins");
+                require(panel&&panel->width()*100<=owner.width()*86&&panel->width()*100>=owner.width()*80,"closed editor leaves visible side margins");
                 closedPanelY=panel->y();closedDockBottom=d->height();
                 require(d->mask().boundingRect().height()<=owner.height()-100,"visible closed card not near full-screen");
                 const auto capture=qEnvironmentVariable("PHASEONE_TEST_REMOTE_CAPTURE");
@@ -216,6 +226,7 @@ print(json.dumps(result))
             auto *directory=d->findChild<QLineEdit*>("directory");
             auto *scroll=d->findChild<QScrollArea*>();
             require(scroll&&port&&directory&&directory->isVisible(),"mount directory is on the main form");
+            if(!compact)require(scroll->verticalScrollBar()->maximum()==0,"1080p keyboard-open editor fits without vertical scrolling");
             require(directory->text()=="/","mount directory defaults to root");
             for(auto *field:d->findChildren<QLineEdit*>())
                 if(field->isVisible())require(field->height()>=(compact?72:96),
@@ -234,7 +245,7 @@ print(json.dumps(result))
             require(panel&&footer&&panel->width()==footer->width(),"form and Save footer have the same bounded width");
             if(dock->width()<owner.width()-20&&focusWindow.elapsed()<500)return;
             qInfo()<<"open geometry"<<d->size()<<panel->size()<<dock->size()<<owner.size();
-            require(panel->width()*10<=owner.width()*7&&dock->width()>=owner.width()-20,"only keyboard spans display width");
+            require(panel->width()*100<=owner.width()*86&&panel->width()*100>=owner.width()*80&&dock->width()>=owner.width()-20,"only keyboard spans display width");
             require(qAbs(panel->mapToGlobal(panel->rect().center()).x()-owner.mapToGlobal(owner.rect().center()).x())<4,
                     "form stays horizontally centered");
             require(footer->mapToGlobal(QPoint(0,footer->height())).y()<=dock->mapToGlobal(QPoint()).y(),
@@ -285,6 +296,23 @@ print(json.dumps(result))
                 ++editorPhase;focusWindow.restart();button(d,"touchKeyboardNext")->click();return;
             }
             ++editorPhase;button(d,"touchKeyboardDone")->click();return;
+        }else if(qEnvironmentVariableIsSet("PHASEONE_TEST_SMB_FORM")&&step>=4){
+            if(step==4&&page=="manage"){
+                auto *list=d->findChild<QListWidget*>("remoteServers");if(!list||list->count()!=1)return;
+                QFile f(scratch.filePath("saved"));require(f.open(QIODevice::ReadOnly),"SMB profile saved");
+                const auto j=QJsonDocument::fromJson(f.readAll()).object();
+                require(j["share"]=="Photos"&&j["directory"]=="/2026"&&j["port"]==445&&j["user"]==""&&j["password"]=="","exact guest SMB save RPC");
+                list->setCurrentRow(0);press("remoteEdit");
+            }else if(step==5&&page=="editor"){
+                auto *dir=d->findChild<QLineEdit*>("directory");
+                require(dir&&dir->text()=="/Photos/2026"&&!d->findChild<QLineEdit*>("share"),"existing split SMB profile reopens as one path");
+                dir->setText("/Photos");press("remoteSave");
+            }else if(step==6&&page=="manage"){
+                QFile f(scratch.filePath("saved"));require(f.open(QIODevice::ReadOnly),"SMB edit saved");
+                const auto j=QJsonDocument::fromJson(f.readAll()).object();
+                require(j["share"]=="Photos"&&j["directory"]=="/"&&!j.contains("password"),"same-endpoint edit retains stored secret by omission");
+                std::exit(0);
+            }
         }else if(step==4&&page=="manage"){
             auto *list=d->findChild<QListWidget*>("remoteServers");
             if(!list||list->count()!=4||!list->item(1)->data(Qt::UserRole+4).toString().contains("可用"))return;
@@ -316,6 +344,19 @@ print(json.dumps(result))
             require(list->currentRow()==1,"touching green row selects it without auto-browsing");
             require(button(d,"remoteTest")->isEnabled(),"green row remains testable");
             require(button(d,"remoteBrowse")->isEnabled(),"green selection enables primary folder action");
+            const bool light=qEnvironmentVariableIsSet("PHASEONE_TEST_LIGHT");
+            const QColor surface(light?"#f9fbfe":"#22272f");
+            const auto pixels=d->grab().toImage();
+            require(pixels.pixelColor(d->width()/2,0)==surface&&
+                    pixels.pixelColor(0,d->height()/2)==surface,
+                    "server chooser has no rectangular shell outline");
+            require(!d->mask().contains(QPoint(0,0))&&d->mask().contains(QPoint(d->width()/2,0)),
+                    "opaque native chooser retains rounded corners");
+            auto *selected=list->itemWidget(list->currentItem());
+            const QPoint edge=selected->mapTo(d,QPoint(0,selected->height()/2));
+            require(pixels.pixelColor(edge)==QColor(light?"#074f9e":"#82c2ff")&&
+                    pixels.pixelColor(selected->mapTo(d,QPoint(0,0)))==surface,
+                    "rounded selected row retains accent, square corner matches surrounding surface");
             if(!capture.isEmpty())d->grab().save(capture+"/servers.png");
             press("remoteBrowse");
         }else if(step==5&&page=="folders"){
