@@ -1457,10 +1457,11 @@ QFile pairedRaw(photoStem+".IIQ");
 check(pairedRaw.open(QIODevice::WriteOnly),"write paired IIQ fixture");pairedRaw.close();
 TouchShellControls c{};
 const bool updateUiTest=app.arguments().contains("--update-ui");
+const bool quickStorageTest=app.arguments().contains("--quick-storage");
 const bool settingsCapsulesTest=app.arguments().contains("--settings-capsules");
 const bool r61PageTest=app.arguments().contains("--r61-power-usb-sound");
 const bool r62PageTest=app.arguments().contains("--r62-about-edge");
-if(r62PageTest||r61PageTest||settingsCapsulesTest||qEnvironmentVariableIntValue("PHASEONE_TEST_COLD_SIDEBAR")>0){
+if(quickStorageTest||r62PageTest||r61PageTest||settingsCapsulesTest||qEnvironmentVariableIntValue("PHASEONE_TEST_COLD_SIDEBAR")>0){
     prefs.setValue("lightTheme",app.arguments().contains("--light"));
     prefs.sync();
 }
@@ -1947,7 +1948,7 @@ if(thermalProtectionTest){
     setCpuTemperature(79000);
 }
 root=createTouchShell(c);root->resize(1920,1080);
-if((r62PageTest||r61PageTest||updateUiTest||settingsCapsulesTest)&&app.arguments().contains("--compact"))root->resize(1280,720);
+if((r62PageTest||r61PageTest||updateUiTest||settingsCapsulesTest||quickStorageTest)&&app.arguments().contains("--compact"))root->resize(1280,720);
 QWidget updateNativeOwner;
 if(updateUiTest){
     // Match Viewer::setCentralWidget(shell), not a standalone themed window:
@@ -2002,6 +2003,46 @@ if(coldSidebar>0){
      delete root;
      return 0;
  }
+if(quickStorageTest){
+    QPushButton *storage=nullptr,*battery=nullptr;
+    for(auto *b:root->findChildren<QPushButton*>()){
+        if(b->accessibleName()=="—")storage=b;
+        if(b->accessibleName()=="电池")battery=b;
+    }
+    check(storage&&battery,"original homepage controls");
+    checkEventually([&]{return storage->accessibleDescription()=="38.4G 机内剩余";},"unchanged compact storage reading");
+    storage->click();wait(300);
+    auto *panel=root->findChild<QWidget*>("quickPanel");
+    const auto tiles=panel->findChildren<QPushButton*>("gaugeTile");
+    check(panel->isVisible()&&tiles.size()==2&&tiles[0]->width()==tiles[1]->width(),"equal rendered capacity cards");
+    check(tiles[0]->accessibleDescription()=="38.4 GB"&&tiles[1]->accessibleDescription()=="15.5 GB","both use actual free bytes");
+    auto *hint=panel->findChild<QLabel*>("quickStorageHint");
+    auto *dest=panel->findChild<QLabel*>("quickStorageDestination");
+    check(hint&&dest&&hint->visibleRegion().boundingRect()==hint->rect(),"full guidance visible without scrolling");
+    check(dest->text()=="保存位置：机内存储","initial destination");
+    const auto tap=[](QPushButton *b){QTest::mouseClick(b,Qt::LeftButton,Qt::NoModifier,QPoint(20,20));};
+    tap(tiles[0]);check(tiles[0]->isChecked()&&!tiles[1]->isChecked(),"cannot clear last location");
+    tap(tiles[1]);
+    checkEventually([&]{return primary=="/internal"&&duplicate=="/sd"&&dest->text()=="保存位置：同时保存";},"card corner selects dual saving");
+    const auto screenshot=QString("storage-%1-%2.png").arg(root->property("lightTheme").toBool()?"light":"dark").arg(root->width());
+    check(panel->grab().save(snapshotPath(screenshot)),"save rendered panel");
+    tap(tiles[0]);
+    checkEventually([&]{return primary=="/sd"&&duplicate.isEmpty();},"SD-only remains selectable");
+    tap(tiles[0]);tap(tiles[1]);
+    checkEventually([&]{return primary=="/internal"&&duplicate.isEmpty();},"back to internal");
+    QFile absent(photos.filePath("sd-absent"));
+    check(absent.open(QIODevice::WriteOnly),"simulate unplugging SD");absent.close();
+    checkEventually([&]{return !tiles[1]->isEnabled()&&tiles[1]->accessibleDescription()=="无SD";},"absent SD disabled, reads unavailable");
+    check(!panel->findChild<QTextEdit*>("storageErrorDetail")->isVisible(),"absent optional media isn't a fault");
+    check(absent.remove(),"remove absent fixture");
+    QFile fault(photos.filePath("sd-unavailable"));
+    check(fault.open(QIODevice::WriteOnly),"simulate faulty SD");fault.close();
+    checkEventually([&]{return panel->findChild<QTextEdit*>("storageErrorDetail")->toPlainText().contains("未找到支持的文件系统");},
+                    "media failure still shows readable cause");
+    storage->click();wait(300);battery->click();wait(300);
+    check(panel->isVisible()&&panel->styleSheet().isEmpty(),"other capsules keep original styles");
+    wait(300);delete root;return 0;
+}
 if(settingsCapsulesTest){
     const auto namedButton=[&](const QString &name)->QPushButton*{
         for(auto *button:root->findChildren<QPushButton*>())
@@ -2757,9 +2798,7 @@ auto setStorageFixture=[&](const QString &marker){
 };
 auto *storageDetail=root->findChild<QTextEdit*>("storageErrorDetail");
 auto sdDialShows=[&](const QString &reading){
-    for(auto *widget:tiles[1]->findChildren<QWidget*>())
-        if(widget->accessibleDescription()==reading)return true;
-    return false;
+    return tiles[1]->accessibleDescription()==reading;
 };
 setStorageFixture("sd-absent");
 checkEventually([&]{return !tiles[1]->isEnabled()&&storage->accessibleDescription()=="38.4G 机内剩余";},

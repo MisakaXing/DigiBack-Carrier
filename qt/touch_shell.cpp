@@ -46,6 +46,67 @@ constexpr int cpuHotMilliC=90000;
 constexpr int cpuHotClearMilliC=87000;
 constexpr int cpuPoweroffMilliC=95000;
 
+// The expanded storage view alone uses rectangular capacity cards.
+class QuickStorageCard final : public QPushButton {
+    QString name,reading="—",totalLabel;
+    double remaining=-1.;
+public:
+    QuickStorageCard(const QString &label,QWidget *parent):QPushButton(parent),name(label){
+        setAccessibleName(label);
+        setAccessibleDescription(reading);
+        setObjectName("gaugeTile");
+        setCheckable(true);
+        setMinimumHeight(232);
+    }
+    void setVolume(const QJsonObject &volume,const QString &placeholder){
+        const double total=volume["total_bytes"].toDouble(),free=volume["free_bytes"].toDouble();
+        const bool ready=volume["ready"].toBool()&&total>0.;
+        const auto format=[](double bytes){return QString::number(bytes/1e9,'f',1)+" GB";};
+        const QString value=ready?format(free):placeholder;
+        const QString detail=ready?QString("总容量 ")+format(total):QString();
+        const double fill=ready?qBound(0.,free/total,1.):-1.;
+        if(reading==value&&totalLabel==detail&&remaining==fill)return;
+        reading=value;totalLabel=detail;remaining=fill;
+        setAccessibleDescription(reading);
+        update();
+    }
+protected:
+    void paintEvent(QPaintEvent*)override{
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const bool light=TouchSettings::lightTheme(this), selected=isChecked(), enabled=isEnabled();
+        const QColor blue(light?"#075cba":"#78b7ff"), ink(light?"#17202b":"#f2f4f6");
+        const QColor muted(light?"#526173":"#b9c7d7"), rail(light?"#d3ddea":"#3c495a");
+        const QColor edge=selected||hasFocus()?blue:QColor(light?"#c9d6e6":"#485668");
+        const QColor surface(isDown()?(light?"#d2e4fb":"#254c72"):selected?
+                             (light?"#e7f1ff":"#203954"):(light?"#f7f9fc":"#2a323d"));
+        p.setBrush(surface);
+        p.setPen(QPen(edge,selected||hasFocus()?3:2));
+        p.drawRoundedRect(QRectF(rect()).adjusted(1.5,1.5,-1.5,-1.5),23,23);
+        const auto line=[&](const QString &value,QRect area,int px,bool bold,const QColor &color){
+            auto f=font();f.setPixelSize(px);f.setBold(bold);p.setFont(f);p.setPen(color);
+            p.drawText(area,Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(f).elidedText(value,Qt::ElideRight,area.width()));
+        };
+        const int span=qMax(1,width()-48);
+        line(name,QRect(24,19,span-(selected?40:0),37),30,true,selected?blue:ink);
+        if(selected){
+            const QPointF center(width()-37,38);
+            p.setPen(Qt::NoPen);p.setBrush(QColor("#0868cf"));p.drawEllipse(center,15,15);
+            p.setPen(QPen(Qt::white,3,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            p.drawPolyline(QPolygonF({center+QPointF(-6,0),center+QPointF(-2,4),center+QPointF(7,-5)}));
+        }
+        line(reading=="无SD"?QString("未插入 SD 卡"):reading,QRect(24,63,span,61),
+             remaining>=0.?49:33,true,remaining>=0.?ink:muted);
+        line(remaining>=0.?QString("剩余  /  ")+totalLabel:QString(),QRect(24,132,span,39),25,false,muted);
+        const QRectF track(24,height()-42,span,12);
+        p.setPen(Qt::NoPen);p.setBrush(rail);p.drawRoundedRect(track,6,6);
+        if(remaining>0.){
+            p.setBrush(enabled?blue:muted);
+            p.drawRoundedRect(QRectF(track.topLeft(),QSizeF(track.width()*remaining,track.height())),6,6);
+        }
+    }
+};
+
 enum class CapsuleAlert { None, Warning, Critical };
 
 QColor capsuleAlertColor(CapsuleAlert alert,bool light){
@@ -633,7 +694,8 @@ class Shell:public QWidget {
     QComboBox *sleepValues;
     QWidget *screenControls,*sleepWheel;
     QComboBox *orientationValues=nullptr;
-    StatusGauge *batteryGauge,*chargeGauge,*internalGauge,*sdGauge;
+    StatusGauge *batteryGauge,*chargeGauge;
+    QuickStorageCard *internalGauge,*sdGauge;
     QWidget *batteryDetails;
     static constexpr int batteryGaugeStackHeight=290;
     double lastBatteryVolts=-1.;
@@ -1072,7 +1134,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
     AlbumGridModel *galleryModel;
     AlbumTimeline *galleryTimeline;
     QLabel *galleryMonth,*galleryDateBubble;
-    QLabel *galleryTitle,*quickTitle,*storageText,*screenText;
+    QLabel *galleryTitle,*quickTitle,*storageText,*storageHint,*screenText;
     QVBoxLayout *quickItems;
     int visibleGalleryMonth=-1;
     QTimer galleryThumbnails,galleryLayout,galleryRefresh;
@@ -1869,6 +1931,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         if(quickLayer)quickLayer->finish();
         quickSlide.stop();
         quick->hide();
+        if(!quick->styleSheet().isEmpty())quick->setStyleSheet({});
         quickAnchor=nullptr;
         for(auto *w:quickBody->findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly)){
             w->setParent(vault);
@@ -1922,6 +1985,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         closeQuick();
         quickAnchor=activePage?nullptr:anchor;
         quickTitle->setText(title);
+        if(anchor==storage)applyQuickStorageStyle();
         const QMap<QString,QString> names{{"wbMode","白平衡模式"},{"wbAutoMethod","自动白平衡算法"},
             {"wbStrength","自动校正强度"},{"wbBias","自动冷暖偏移"},{"wbTemperature","色温"},
             {"wbTint","绿 / 洋红色调"},{"colorPipeline","显影管线"},{"cameraProfile","相机色彩"}};
@@ -1979,7 +2043,8 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
                 quickItems->addWidget(label);
             }
             w->setParent(quickBody);
-            w->setMinimumHeight(qMax(w->minimumHeight(),qobject_cast<QPlainTextEdit*>(w)?160:60));
+            if(w!=storageHint&&w!=storageText)
+                w->setMinimumHeight(qMax(w->minimumHeight(),qobject_cast<QPlainTextEdit*>(w)?160:60));
             if(activePage==settingsPage)
                 if(auto *button=qobject_cast<QPushButton*>(w))TouchSettings::sizeAction(button);
             w->setMaximumWidth(QWIDGETSIZE_MAX);
@@ -1997,7 +2062,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         if(auto *area=quick->findChild<QScrollArea*>(QString(),Qt::FindDirectChildrenOnly))
             static_cast<SettingsScroll*>(area)->resetPosition();
         const int w=qMin(anchor?960:740,width()-70);
-        const int desired=anchor==screen?680:anchor==storage?(!storageFailure().isEmpty()?600:exporting?505:450):anchor==battery?422:anchor==work?workQuickHeight(state()["capture_failed"].toBool()):
+        const int desired=anchor==screen?680:anchor==storage?(!storageFailure().isEmpty()?645:505):anchor==battery?422:anchor==work?workQuickHeight(state()["capture_failed"].toBool()):
                           anchor==assist?405:anchor==back?405:185+widgets.size()*78;
         const int h=qMin(desired,height()-44);
         const bool onLeft=anchor&&anchor->x()<width()/2;
@@ -2425,8 +2490,18 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         storageError->setError(failure);
         storageError->setVisible(storageError->parentWidget()==quickBody&&!failure.isEmpty());
     }
+    void applyQuickStorageStyle(){
+        const bool light=prefs.value("lightTheme",false).toBool();
+        quick->setStyleSheet(QString(
+            "QWidget#quickPanel{background:%1;border:1px solid %2;border-radius:34px;}"
+            "QLabel#cardHeading{color:%3;font-size:37px;}"
+            "QLabel#quickStorageDestination{color:%4;font-size:28px;font-weight:600;}"
+            "QLabel#quickStorageHint{color:%5;font-size:24px;}"
+        ).arg(light?"#ffffff":"#222931",light?"#c9d6e6":"#485668",
+              light?"#17202b":"#f2f4f6",light?"#075cba":"#a6cfff",light?"#526173":"#b9c7d7"));
+    }
     void storageQuick(){
-        showQuick("存储",{storageDials,storageText,storageError},storage);
+        showQuick("存储",{storageDials,storageText,storageHint,storageError},storage);
         updateStorageError();
     }
     bool storageRun(QString command,QString medium={}){
@@ -2591,13 +2666,8 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         else if(usbAccessDialog&&(in["ready"].toBool()||lastFailedStorageCommand!="end-export")){
             auto *dialog=usbAccessDialog.data();usbAccessDialog.clear();dialog->accept();
         }
-        const auto updateVolume=[](StatusGauge *g,const QJsonObject &volume,const QString &placeholder){
-            const double total=volume["total_bytes"].toDouble(),available=volume["free_bytes"].toDouble();
-            const bool ready=volume["ready"].toBool()&&total>0;
-            g->setReading(ready?QString::number(available/1e9,'f',1)+" GB":placeholder,ready?available/total:-1.);
-        };
-        updateVolume(internalGauge,in,"—");
-        updateVolume(sdGauge,sd,sd.contains("present")&&!sd["present"].toBool()?"无SD":"—");
+        internalGauge->setVolume(in,"—");
+        sdGauge->setVolume(sd,sd.contains("present")&&!sd["present"].toBool()?"无SD":"—");
         if(storageCommand=="mount-sd"&&!pendingMedium.isEmpty()){
             const auto destination=pendingMedium;pendingMedium.clear();selectMedium(destination);
         }
@@ -2629,7 +2699,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         }
         updateCaptureBlock();
         QString storageMessage=exporting?"电脑正在只读访问机内照片":
-            mediumLabel(medium)+(mediaReady(medium)?" · 点仪表盘切换":" · 存储未就绪");
+            QString("保存位置：")+mediumLabel(medium)+(mediaReady(medium)?"":" · 存储未就绪");
         storageText->setText(storageMessage);
         updateStorageError();
         updateStorageControls();
@@ -2685,7 +2755,7 @@ QWidget *home,*canvas,*galleryPage,*settingsPage,*quick,*quickBody,*vault;
         }
         initialGallery=true;
         prefs.setValue("medium",key);
-        storageText->setText(mediumLabel(key)+" · 点仪表盘切换");
+        storageText->setText(QString("保存位置：")+mediumLabel(key));
         updateCaptureBlock();
     }
     void selectMedium(const QString &key){
@@ -3802,6 +3872,7 @@ protected:
               album.selected().name(),album.accent().name(),album.selectedPressed().name(),
               album.danger().name(),album.dangerSurface().name());
         setStyleSheet(style+album.dialogStyle()+UpdateUI::style(light));
+        if(quickAnchor==storage)applyQuickStorageStyle();
         if(opaqueSettingsPage)opaqueSettingsPage->setBackground(fullPageBackground);
         albumPhoto->applyTheme();
         gallerySource->update();
@@ -3952,19 +4023,19 @@ public:
 
         storageDials=new QWidget(vault);auto *dials=new QHBoxLayout(storageDials);
         dials->setContentsMargins(0,0,0,0);dials->setSpacing(16);
-        const auto tile=[this,dials](const QString &key,const QString &label,QPushButton **target,StatusGauge **gauge){
-            auto *choice=button("",[this,key]{toggleMedium(key);},storageDials);
-            choice->setObjectName("gaugeTile");choice->setAccessibleName(label);
-            choice->setCheckable(true);choice->setMinimumHeight(232);
-            auto *body=new QVBoxLayout(choice);body->setContentsMargins(16,10,16,10);
-            *gauge=new StatusGauge(label+" · 剩余","#258eff",choice);
-            body->addWidget(*gauge);
-            connect(choice,&QPushButton::toggled,*gauge,QOverload<>::of(&QWidget::update));
-            dials->addWidget(choice,1);*target=choice;
+        const auto tile=[this,dials](const QString &key,const QString &label){
+            auto *choice=new QuickStorageCard(label,storageDials);
+            connect(choice,&QPushButton::clicked,this,[this,key]{toggleMedium(key);});
+            dials->addWidget(choice,1);
+            return choice;
         };
-        tile("internal","机内存储",&internalButton,&internalGauge);
-        tile("sd","SD 卡",&sdButton,&sdGauge);
-        storageText=new QLabel("正在读取存储",vault);storageText->setAlignment(Qt::AlignCenter);storageText->setWordWrap(true);
+        internalButton=internalGauge=tile("internal","机内存储");
+        sdButton=sdGauge=tile("sd","SD 卡");
+        storageText=new QLabel("正在读取存储",vault);storageText->setObjectName("quickStorageDestination");
+        storageText->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);storageText->setWordWrap(true);
+        storageText->setFixedHeight(44);
+        storageHint=new QLabel("同时选中两处时，照片保存两份。",vault);
+        storageHint->setObjectName("quickStorageHint");storageHint->setWordWrap(true);storageHint->setFixedHeight(36);
         storageError=new TouchSettings::ErrorDetails(vault,150);storageError->setObjectName("storageErrorDetail");
 
         batteryDetails=new QWidget(vault);
