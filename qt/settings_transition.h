@@ -85,7 +85,9 @@ public:
         }
         direction=nextDirection;
         progress=0;
-        if(!gpu&&GpuCompositionLayer::availablePlatform()){
+        // Diagnostic A/B: leave every other GPU motion path unchanged.
+        static const bool rasterOnly=qgetenv("PHASEONE_SETTINGS_TRANSITION_RASTER")=="1";
+        if(!gpu&&!rasterOnly&&GpuCompositionLayer::availablePlatform()){
             gpu=new GpuCompositionLayer(stack,GpuCompositionLayer::Mode::PreparedOpaque);
             gpu->setObjectName("settingsTransitionGpu");
             const QPointer<SettingsPageTransition> cover(this);
